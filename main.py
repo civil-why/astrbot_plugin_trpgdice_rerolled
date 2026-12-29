@@ -47,6 +47,7 @@ from .handler import (
     SystemMixin,
     DeckMixin,
     PermissionMixin,
+    WelcomeMixin,
     RouterMixin,
 )
 
@@ -73,6 +74,7 @@ class DicePlugin(
     SystemMixin,
     DeckMixin,
     PermissionMixin,
+    WelcomeMixin,
     RouterMixin,
     Star,
 ):

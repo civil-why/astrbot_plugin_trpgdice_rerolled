@@ -58,5 +58,9 @@ data/*.migrated
 # 第三方 L1 数据包（用户自行放置，不入库）
 data/packs/
 
+# 入群指令卡片（运行时渲染产物）
+data/welcome_card.png
+data/welcome_card.png.tmp
+
 #Plugin data
 chara_data

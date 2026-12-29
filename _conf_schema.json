@@ -1442,6 +1442,37 @@
       }
     }
   },
+  "welcome": {
+    "description": "入群指令卡片",
+    "type": "object",
+    "hint": "骰娘被拉进新群时自动发一张「常用指令」图片卡片；也可以随时用 .card 重新索取",
+    "items": {
+      "enabled": {
+        "description": "入群时自动发送",
+        "type": "bool",
+        "hint": "只在骰娘自己入群时触发，普通群成员入群不会发",
+        "default": true
+      },
+      "image": {
+        "description": "渲染成图片",
+        "type": "bool",
+        "hint": "关闭则发送纯文本版卡片；缺少 Pillow 或中文字体时也会自动回落纯文本",
+        "default": true
+      },
+      "cooldown": {
+        "description": "同一群两次发送的最小间隔（秒）",
+        "type": "int",
+        "hint": "防止被反复拉群刷屏；设为 0 表示不限制。.card 手动索取不受此限制",
+        "default": 300
+      },
+      "title": {
+        "description": "卡片标题",
+        "type": "text",
+        "hint": "留空则使用插件显示名 + 「常用指令」",
+        "default": ""
+      }
+    }
+  },
   "db_build": {
     "description": "DB/Build计算表",
     "type": "object",

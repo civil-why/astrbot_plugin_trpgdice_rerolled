@@ -37,9 +37,20 @@ PLUGIN_COMMANDS = {
     "bot", "dismiss", "st", "sn", "pc", "log",
     # P2：规则体系 / 扩展 / 数据包 / 牌堆 / 权限
     "sys", "ext", "pack", "draw", "black", "master",
+    # 入群指令卡片
+    "card",
 }
 
 # 掷骰「表达式 / 备注」切分见 core/args.py 的 split_roll_expr()（纯逻辑，可单测）
+
+
+def _raw_field(raw, name):
+    """从 OneBot 原始事件里取字段，兼容 dict 与对象两种形态。"""
+    if raw is None:
+        return None
+    if isinstance(raw, dict):
+        return raw.get(name)
+    return getattr(raw, name, None)
 
 
 class RouterMixin:
@@ -130,6 +141,16 @@ class RouterMixin:
     @event_message_type(EventMessageType.ALL)
     async def identify_command(self, event: AstrMessageEvent):
         message = event.message_obj.message_str or ""
+
+        # ------------------- 非消息事件直接放行 -------------------
+        # 入群 / 退群 / 撤回 / 加群请求等 OneBot 非消息事件（message_str 为空），
+        # 既不该写进跑团日志（否则会落一堆空消息），也不该走命令路由。
+        # 入群卡片由 welcome_handler 处理，撤回由 handle_recall_event 处理。
+        # post_type 缺失（其它平台适配器）时保持原行为不变。
+        post_type = _raw_field(getattr(event.message_obj, "raw_message", None), "post_type")
+        if post_type is not None and post_type != "message":
+            return
+        # ----------------------------------------------------
 
         # ------------------- 黑名单（最前端）-------------------
         # 命中黑名单的用户 / 群直接丢弃事件：不记录日志、不回复、不拦截给其它插件。
@@ -438,6 +459,9 @@ class RouterMixin:
                 yield result
         elif cmd == "master":
             async for result in self.master_command(event):
+                yield result
+        elif cmd == "card":
+            async for result in self.card_command(event, expr_raw):
                 yield result
 
         # --- 插件介绍 / 总开关 ---

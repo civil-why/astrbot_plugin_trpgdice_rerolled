@@ -9,6 +9,7 @@ from .llm_handler import LLMToolsMixin
 from .system_handler import SystemMixin
 from .deck_handler import DeckMixin
 from .permission_handler import PermissionMixin
+from .welcome_handler import WelcomeMixin
 from .router import RouterMixin
 
 
