@@ -1,13 +1,14 @@
 """命令解析工具（对应 OPTIMIZATION_AND_ESTIMATE.md E3「解析降级为工具函数」）。
 
-只提供三样东西：前缀剥离、命令词切分、引号感知分词 + Args 游标。
-不做「管线架构」，router 内部按需调用，逐个命令替换旧正则。
+只提供几样东西：前缀剥离、命令词切分、引号感知分词 + Args 游标、
+掷骰表达式切分、技能检定参数解析。不做「管线架构」，
+router 内部按需调用，逐个命令替换旧正则。
 """
 
 from __future__ import annotations
 
 import re
-from typing import List, Optional, Tuple
+from typing import List, NamedTuple, Optional, Tuple
 
 # 与 v2 保持一致的唤醒前缀
 PREFIXES: Tuple[str, ...] = (".", "。", "/")
@@ -231,3 +232,74 @@ def split_roll_expr(text: str) -> Tuple[str, str]:
 def has_dice(expr: str) -> bool:
     """表达式里是否至少有一个骰子项（NdM / NdF）。"""
     return bool(_HAS_DICE_RE.search(expr or ""))
+
+
+# --------------------------------------------------------------------------- #
+# 技能检定参数解析（.ra / .rab / .rap / .en）
+# --------------------------------------------------------------------------- #
+# v2 在 router 里用「去空格全文 + 固定偏移 message[2:]」算出干净的技能名 expr，
+# 但分发时传给 handler 的却是 expr_raw（命令词之后的原文），于是
+# `.ra 侦查 50` 的技能名变成「侦查 50」、`.rab 2 侦查 50` 变成「2 侦查 50」。
+# 这里把解析收敛成一个纯函数：语义与 v2 一致，但技能名保留内部空格。
+
+_SKILL_TRAILING_NUM_RE = re.compile(r"(\d[\d\s]*)$")
+_SKILL_FIRST_NUM_RE = re.compile(r"\d+")
+
+
+class SkillArg(NamedTuple):
+    """技能检定参数解析结果。"""
+
+    cmd: str  # 归一化后的命令词：ra / rab / rap / en
+    name: str  # 技能名（不含尾随技能值与奖惩骰数）
+    skill_value: Optional[str]  # 显式给出的技能值；None 表示读卡
+    dice_count: str  # 奖惩骰数（仅 rab / rap 有意义）
+
+
+def split_skill_arg(
+    rest: str,
+    cmd: str = "ra",
+    allow_bonus_penalty: bool = True,
+) -> SkillArg:
+    """解析技能检定命令的参数。
+
+    Args:
+        rest: 命令词之后的原文（保留空格）。
+        cmd: router 识别出的命令词。
+        allow_bonus_penalty: 是否识别 ``.ra b2 侦查`` 这种把奖惩骰写在参数里的写法
+            （``.en`` 不支持，与 v2 一致）。
+
+    Returns:
+        :class:`SkillArg`。技能名不再包含尾随的技能值与奖惩骰数。
+    """
+    text = (rest or "").strip()
+    dice_count = "1"
+
+    if allow_bonus_penalty and cmd[:2] == "ra" and cmd not in ("rd", "rh"):
+        # v2 兼容：.ra b2 侦查 / .ra p 聆听
+        if cmd == "ra" and text[:1] in ("b", "p"):
+            cmd = "ra" + text[0]
+            text = text[1:].strip()
+        # v2 兼容：.rabbit / .rapid 这类多写了几字母的命令词，v2 会按第 3 个字母归一化
+        elif cmd[2:3] in ("b", "p"):
+            cmd = "ra" + cmd[2]
+
+    # 尾随数字是显式技能值（允许数字之间有空格，与 v2 去空格后取尾部数字等价）
+    skill_value: Optional[str] = None
+    match = _SKILL_TRAILING_NUM_RE.search(text)
+    if match:
+        skill_value = re.sub(r"\s+", "", match.group(1))
+        text = text[:match.start()].strip()
+
+    # 奖惩骰数：技能名里第一个数字串（v2 行为）
+    if cmd in ("rab", "rap"):
+        count_match = _SKILL_FIRST_NUM_RE.search(text)
+        if count_match:
+            dice_count = count_match.group()
+            text = text[count_match.end():].strip()
+
+    if text.isdigit():
+        skill_value = text
+    if not text and skill_value:
+        text = skill_value
+
+    return SkillArg(cmd, text, skill_value, dice_count)

@@ -3,7 +3,7 @@
 > 验收方式：**单测 + 手工回归清单**。
 >
 > 单测已在开发机跑过一遍：`python -m unittest discover -s tests -p "test_*.py"`
-> → **200 通过 / 0 失败 / 55 跳过**。跳过的三类：
+> → **212 通过 / 0 失败 / 55 跳过**。跳过的三类：
 > ① 引擎求值用例（需要 `pip install d20`）；
 > ② 涉及 `component.*` 的用例（需要 astrbot，可用 `PYTHONPATH` 指向只含 `astrbot/api.py` 的桩目录）；
 > ③ P2 的数据包 / 系统 / 牌堆用例（需要 pyyaml；开发机没有 pyyaml，用
@@ -194,17 +194,39 @@ python -m unittest discover -s tests -p "test_*.py" -v
 5. `.sn` 私聊不再崩：先判群号，缺群号直接给提示。
 6. `.sn` 名片超长不再被平台拒绝：按 UTF-8 字节压缩（去 DEX → 压卡名 → 硬截断）。
 7. `.sn` 遇到脏属性值不再抛 ValueError；`max_hp` 改为只认同名键，`.st max_hp 15` 之后名片与 `.pc show` 一致。
+8. `.ra / .rab / .rap / .en` 的技能名不再带尾随技能值与奖惩骰数（见 4.1）。
+
+### 4.1 技能检定参数解析（`core.args.split_skill_arg`）
+
+v2 在 router 里算出了干净的技能名 `expr`，但分发时传的是 `expr_raw`（命令词之后的原文），
+导致技能名里混进尾随数值。现在解析收敛到 `core/args.py::split_skill_arg()`。
+
+| 输入 | v2 输出的技能名 | 现在 |
+| --- | --- | --- |
+| `.ra 侦查 50` | `侦查 50` | `侦查` |
+| `.ra 侦查50` | `侦查50` | `侦查` |
+| `.rab 2 侦查 50` | `2 侦查 50` | `侦查` |
+| `.rap 1 聆听` | `1 聆听` | `聆听` |
+| `.ra b2 侦查 50` | `b2 侦查 50` | `侦查` |
+| `.en 射击 30` | `射击 30` | `射击` |
+
+**回归要点**：
+- `cmd` / `skill_value` / `dice_count` 与 v2 **逐条一致**（43 个用例已用脚本比对，0 差异）；
+  只有技能名被剥干净。
+- 技能名**保留内部空格**：`.ra Spot Hidden` → `Spot Hidden`（v2 的内部 `expr` 会变成 `SpotHidden`）。
+- `.ra biology` 仍按 v2 归一化为 `rab`（第 3 个字母是 `b`），技能名 `iology` —— **v2 既有怪行为，刻意保留**。
+- `.en` 不识别 `b`/`p` 前缀（与 v2 一致）。
+- `.rabbit` / `.rapid` 归一化为 `rab` / `rap`（与 v2 一致）。
+- **影响面**：技能名会进 `get_skill_value_for_session()` 读卡，也会进 `grow_up()` 写卡。
+  修复后 `.en 侦查 50` 成长成功时写回的是卡上真实存在的「侦查」键，v2 写的是不存在的「侦查 50」（`set_value` 返回 None，静默不写）。
 
 ---
 
 ## 5. 已知遗留（本次未改，供后续决策）
 
-- `.ra 侦查 50`：router 把整段原文当技能名传入，输出里的技能名可能带尾随数值（v2 既有行为，刻意保留）。
 - `dice.detail` 输出键在 `_conf_schema.json` 中不存在，`.st hp+2d6` 的骰子明细为空（v2 既有）。
 - `component/log.py::add_message` 每条消息全量落盘（REDESIGN §10.6 性能隐患），本次未动。
 - 先攻输出未走统一发言出口：不加括号、不写日志（保持 v2 行为）。
-- 遗留文件待确认后删除（未删）：
-  `data/cmd_config.json`、`data/cocrule.txt`、`data/t2i_templates/`、`V20_char_sheet/setup.sql`、`.omo/`。
 - 同义词表把 `max_hp` 与 `hp`/`体力` 归为同组（v2 遗留）：`.st hp-2` 会同步写卡里已存在的 `max_hp`，
   可能出现「当前 HP 与上限一起变」。`.sn` 已改为只读同名 `max_hp` 规避，但写入侧未改。
 

@@ -138,5 +138,76 @@ class SplitRollExprTest(unittest.TestCase):
         self.assertFalse(args_mod.has_dice(""))
 
 
+class SplitSkillArgTest(unittest.TestCase):
+    """技能检定参数解析：技能名不得带尾随技能值 / 奖惩骰数（v2 的 expr_raw 缺陷）。"""
+
+    @staticmethod
+    def parse(text, cmd):
+        # 模拟 router：rest 是命令词之后的原文
+        rest = text[len(cmd):].strip() if text[:len(cmd)].lower() == cmd else text
+        return args_mod.split_skill_arg(rest, cmd, allow_bonus_penalty=(cmd[:2] != "en"))
+
+    def test_trailing_skill_value_is_stripped(self):
+        self.assertEqual(self.parse("ra 侦查 50", "ra"), ("ra", "侦查", "50", "1"))
+        self.assertEqual(self.parse("ra 侦查50", "ra"), ("ra", "侦查", "50", "1"))
+        self.assertEqual(self.parse("ra 射击2", "ra"), ("ra", "射击", "2", "1"))
+        self.assertEqual(self.parse("ra  侦查   50 ", "ra"), ("ra", "侦查", "50", "1"))
+
+    def test_name_keeps_internal_spaces(self):
+        # v2 的 expr 会把空格删掉（SpotHidden），这里必须保留
+        self.assertEqual(self.parse("ra Spot Hidden", "ra").name, "Spot Hidden")
+        self.assertEqual(self.parse("ra Spot Hidden 50", "ra"), ("ra", "Spot Hidden", "50", "1"))
+
+    def test_no_skill_value_reads_card(self):
+        self.assertEqual(self.parse("ra 侦查", "ra"), ("ra", "侦查", None, "1"))
+        self.assertEqual(self.parse("ra", "ra"), ("ra", "", None, "1"))
+
+    def test_bonus_penalty_count(self):
+        self.assertEqual(self.parse("rab 2 侦查 50", "rab"), ("rab", "侦查", "50", "2"))
+        self.assertEqual(self.parse("rab 侦查", "rab"), ("rab", "侦查", None, "1"))
+        self.assertEqual(self.parse("rap 1 聆听", "rap"), ("rap", "聆听", None, "1"))
+        self.assertEqual(self.parse("rab 3 聆听 40", "rab"), ("rab", "聆听", "40", "3"))
+        self.assertEqual(self.parse("rab 侦查2", "rab"), ("rab", "侦查", "2", "1"))
+
+    def test_inline_bonus_penalty_prefix(self):
+        # v2 兼容：.ra b2 侦查 等价 .rab 2 侦查
+        self.assertEqual(self.parse("ra b2 侦查 50", "ra"), ("rab", "侦查", "50", "2"))
+        self.assertEqual(self.parse("ra p 聆听", "ra"), ("rap", "聆听", None, "1"))
+
+    def test_command_word_normalization(self):
+        # v2 会把 .rabbit / .rapid 归一化成 rab / rap
+        self.assertEqual(self.parse("rabbit 侦查 50", "rabbit").cmd, "rab")
+        self.assertEqual(self.parse("rapid 聆听", "rapid").cmd, "rap")
+        self.assertEqual(self.parse("rax 侦查", "rax").cmd, "rax")
+
+    def test_uppercase_prefix_not_treated_as_bonus(self):
+        # v2 只认小写 b / p
+        self.assertEqual(self.parse("ra B2 侦查", "ra").cmd, "ra")
+
+    def test_pure_number(self):
+        self.assertEqual(self.parse("ra 50", "ra"), ("ra", "50", "50", "1"))
+        self.assertEqual(self.parse("ra 2", "ra"), ("ra", "2", "2", "1"))
+
+    def test_spaced_digits_are_one_value(self):
+        # v2 去空格后取尾部数字，"5 0" 视为 50
+        self.assertEqual(self.parse("ra 侦查 5 0", "ra"), ("ra", "侦查", "50", "1"))
+
+    def test_leading_number_is_not_value(self):
+        self.assertEqual(self.parse("ra 50 侦查", "ra"), ("ra", "50 侦查", None, "1"))
+
+    def test_en_has_no_bonus_penalty(self):
+        self.assertEqual(self.parse("en 侦查 50", "en"), ("en", "侦查", "50", "1"))
+        self.assertEqual(self.parse("en 侦查", "en"), ("en", "侦查", None, "1"))
+        # .en 不识别 b/p 前缀（与 v2 一致）
+        self.assertEqual(self.parse("en b2 侦查", "en").cmd, "en")
+
+    def test_result_is_named_tuple(self):
+        parsed = self.parse("ra 侦查 50", "ra")
+        self.assertEqual(parsed.cmd, "ra")
+        self.assertEqual(parsed.name, "侦查")
+        self.assertEqual(parsed.skill_value, "50")
+        self.assertEqual(parsed.dice_count, "1")
+
+
 if __name__ == "__main__":
     unittest.main()

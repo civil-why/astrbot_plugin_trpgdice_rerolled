@@ -228,41 +228,22 @@ class RouterMixin:
 
         skill_value = ""
         dice_count = "1"
+        skill_name = expr_raw  # 仅 ra/rab/rap/en 会被解析覆盖，其余命令沿用原文
 
-        # ===================== en =====================
+        # ===================== en / ra / rab / rap =====================
+        # 解析收敛到 core.args.split_skill_arg：技能名不再带尾随技能值与奖惩骰数。
+        # v2 早就算出了干净的 expr，只是分发时传的是 expr_raw（命令词之后的原文）。
         if cmd[0:2] == "en":
-            sv_match = re.search(r'\d+$', message)
-            if sv_match:
-                skill_value = sv_match.group()
-                expr = message[2:len(message) - len(skill_value)]
-            else:
-                skill_value = None
-                expr = message[2:]
+            parsed = args_mod.split_skill_arg(expr_raw, cmd, allow_bonus_penalty=False)
+            skill_name = parsed.name
+            skill_value = parsed.skill_value
 
-        # ===================== ra / rab / rap =====================
-        if cmd[0:2] == "ra" and cmd not in ("rd", "rh"):
-            sv_match = re.search(r'\d+$', message)
-            if sv_match:
-                skill_value = sv_match.group()
-                expr = message[2:len(message) - len(skill_value)]
-            else:
-                skill_value = None
-                expr = message[2:]
-
-            if expr and (expr[0] == 'b' or expr[0] == 'p'):
-                cmd = "ra" + expr[0]
-                expr = expr[1:]
-                dice_count_match = re.search(r'\d+', expr)
-                if dice_count_match:
-                    dice_count = dice_count_match.group()
-                    expr = expr[dice_count_match.end():]
-                else:
-                    dice_count = "1"
-
-            if expr.isdigit():
-                skill_value = expr
-            if not expr and skill_value:
-                expr = skill_value
+        elif cmd[0:2] == "ra" and cmd not in ("rd", "rh"):
+            parsed = args_mod.split_skill_arg(expr_raw, cmd)
+            cmd = parsed.cmd
+            skill_name = parsed.name
+            skill_value = parsed.skill_value
+            dice_count = parsed.dice_count
 
         # ===================== rd =====================
         elif cmd[0:2] == "rd":
@@ -315,7 +296,7 @@ class RouterMixin:
             if not expr_raw:
                 yield event.plain_result(await self.say(event, "[错误] 用法: .ra 技能名 [技能值]", "ooc"))
                 return
-            text = await self.roll_attribute(event, expr_raw, skill_value)
+            text = await self.roll_attribute(event, skill_name, skill_value)
             if text:
                 adapter = get_adapter(event)
                 sent = await adapter.send_message(event, text, reply=True)
@@ -325,7 +306,7 @@ class RouterMixin:
             if not expr_raw:
                 yield event.plain_result(await self.say(event, "[错误] 用法: .rab [n] 技能名 [技能值]", "ooc"))
                 return
-            text = await self.roll_attribute_bonus(event, dice_count, expr_raw, skill_value)
+            text = await self.roll_attribute_bonus(event, dice_count, skill_name, skill_value)
             if text:
                 adapter = get_adapter(event)
                 sent = await adapter.send_message(event, text, reply=True)
@@ -335,7 +316,7 @@ class RouterMixin:
             if not expr_raw:
                 yield event.plain_result(await self.say(event, "[错误] 用法: .rap [n] 技能名 [技能值]", "ooc"))
                 return
-            text = await self.roll_attribute_penalty(event, dice_count, expr_raw, skill_value)
+            text = await self.roll_attribute_penalty(event, dice_count, skill_name, skill_value)
             if text:
                 adapter = get_adapter(event)
                 sent = await adapter.send_message(event, text, reply=True)
@@ -345,7 +326,7 @@ class RouterMixin:
             if not expr_raw:
                 yield event.plain_result(await self.say(event, "[错误] 用法: .en 技能名 [技能值]", "ooc"))
                 return
-            text = await self.pc_grow_up(event, expr_raw, skill_value)
+            text = await self.pc_grow_up(event, skill_name, skill_value)
             if text:
                 adapter = get_adapter(event)
                 sent = await adapter.send_message(event, text, reply=True)
