@@ -2,88 +2,121 @@
 先攻系统 Mixin。
 
 管理 D&D 风格先攻列表：掷先攻、排序、回合推进。
-@filter.command 装饰器不会被 AstrBot 调度，实际路由见 handler/router.py。
+v3 起先攻表持久化在统一存储层（core.storage 的 initiative 表），重启不再丢失。
+命令路由见 handler/router.py（本文件不挂任何命令装饰器）。
 """
 
 import re
 import random
 
-from ..component.astrbot_compat import filter, AstrMessageEvent
+from ..component.astrbot_compat import AstrMessageEvent
 
+from ..component import character as charmod
 from ..component.output import get_output, get_config
 
-# 先攻表（模块级全局状态，按群组 ID 索引）
-init_list = {}
-current_index = {}
+try:  # 插件包内导入
+    from ..core import storage
+    from ..engine import evaluator as engine_mod
+except ImportError:  # 单测把插件目录当作顶层路径时
+    from core import storage  # type: ignore
+    from engine import evaluator as engine_mod  # type: ignore
+
+_NAME_SPLIT_RE = re.compile(r"[0-9dD+\-*/@()]")
 
 
 class InitiativeMixin:
 
     class InitiativeItem:
-        def __init__(self, name: str, init_value: int, player_id: int):
+        def __init__(self, name: str, init_value: int, player_id):
             self.name = name
             self.init_value = init_value
             self.player_id = player_id  # 用于区分同名不同玩家
 
+        def to_dict(self) -> dict:
+            return {
+                "name": self.name,
+                "init_value": self.init_value,
+                "player_id": str(self.player_id),
+            }
+
+    # ----------------- 存取（统一存储层） -----------------
+
+    def _load_init(self, group_id):
+        state = storage.get_initiative(group_id)
+        items = [
+            self.InitiativeItem(item["name"], item["init_value"], item["player_id"])
+            for item in state.get("items", [])
+        ]
+        try:
+            current_index = int(state.get("current_index", -1))
+        except (TypeError, ValueError):
+            current_index = -1
+        return items, current_index
+
+    def _save_init(self, group_id, items, current_index):
+        return storage.set_initiative(group_id, [item.to_dict() for item in items], current_index)
+
+    # ----------------- 列表操作 -----------------
+
     def add_item(self, item, group_id: str):
         """添加先攻项并排序"""
-        init_list[group_id].append(item)
-        self.sort_list(group_id)
+        items, current_index = self._load_init(group_id)
+        items.append(item)
+        items.sort(key=lambda x: x.init_value, reverse=True)
+        self._save_init(group_id, items, current_index)
 
     def remove_by_name(self, name: str, group_id: str):
         """按名字删除先攻项"""
-        try:
-            init_list[group_id] = [item for item in init_list[group_id] if item.name != name]
-        except KeyError:
-            init_list[group_id] = []
-            current_index[group_id] = 0
+        items, current_index = self._load_init(group_id)
+        items = [item for item in items if item.name != name]
+        self._save_init(group_id, items, current_index)
 
-    def remove_by_player(self, player_id: int, group_id: str):
+    def remove_by_player(self, player_id, group_id: str):
         """按玩家ID删除先攻项"""
-        init_list[group_id] = [item for item in init_list[group_id] if item.player_id != player_id]
+        items, current_index = self._load_init(group_id)
+        items = [item for item in items if str(item.player_id) != str(player_id)]
+        self._save_init(group_id, items, current_index)
 
     def init_clear(self, group_id: str):
         """清空先攻表"""
-        init_list[group_id].clear()
-        current_index[group_id] = -1
+        self._save_init(group_id, [], -1)
 
     def sort_list(self, group_id: str):
         """按先攻值降序排序 (稳定排序)"""
-        init_list[group_id].sort(key=lambda x: x.init_value, reverse=True)
+        items, current_index = self._load_init(group_id)
+        items.sort(key=lambda x: x.init_value, reverse=True)
+        self._save_init(group_id, items, current_index)
 
     def next_turn(self, group_id: str):
         """移动到下一回合并返回当前项"""
-        if not init_list[group_id]:
+        items, current_index = self._load_init(group_id)
+        if not items:
             return None
 
-        if current_index[group_id] < 0:
-            current_index[group_id] = 0
+        if current_index < 0:
+            current_index = 0
         else:
-            current_index[group_id] = (current_index[group_id] + 1) % len(init_list[group_id])
+            current_index = (current_index + 1) % len(items)
 
-        return init_list[group_id][current_index[group_id]]
+        self._save_init(group_id, items, current_index)
+        return items[current_index]
 
     def format_list(self, group_id: str) -> str:
         """格式化先攻表输出"""
-        try:
-            fl = init_list[group_id]
-        except KeyError:
-            init_list[group_id] = []
-            return "先攻列表为空"
-
-        if not fl:
+        items, current_index = self._load_init(group_id)
+        if not items:
             return "先攻列表为空"
 
         lines = []
-        for i, item in enumerate(fl):
-            prefix = "-> " if i == current_index[group_id] else "   "
+        for i, item in enumerate(items):
+            prefix = "-> " if i == current_index else "   "
             lines.append(f"{prefix}{item.name}: {item.init_value}")
         return "\n".join(lines)
 
-    @filter.command("init")
+    # ----------------- 命令实现 -----------------
+
     async def initiative(self, event: AstrMessageEvent, instruction: str = None, player_name: str = None):
         group_id = event.get_group_id()
-        user_id = event.get_sender_id()
         user_name = event.get_sender_name()
         if not instruction:
             yield event.plain_result(get_output("initiative.current_list", content=self.format_list(group_id)))
@@ -96,12 +129,36 @@ class InitiativeMixin:
             self.remove_by_name(player_name, group_id)
             yield event.plain_result(get_output("initiative.deleted", player_name=player_name))
 
-    @filter.command("ri")
-    async def cmd_ri(self, event: AstrMessageEvent, expr: str = "", player_name: str = ""):
-        """先攻掷骰 (.ri [+/-]n [角色名])"""
-        expr = f"{expr} {player_name}".strip() if player_name else expr.strip()
-        async for result in self.roll_initiative(event, expr if expr else None):
-            yield result
+    @staticmethod
+    def _split_player_name(expr: str):
+        """把表达式末尾的纯文本 token 拆成角色名。
+
+        ``.ri 1d20+3 哥布林`` → ("1d20+3", "哥布林")；没有名字时返回 (expr, "")。
+        """
+        parts = expr.split()
+        if len(parts) >= 2 and not _NAME_SPLIT_RE.search(parts[-1]):
+            return " ".join(parts[:-1]), parts[-1]
+        return expr, ""
+
+    def _roll_initiative_expression(self, expr: str, user_id, group_id):
+        """用表达式引擎求先攻值，返回 (值, 明细) 或 None。"""
+        outcome = engine_mod.roll(
+            expr,
+            attr_resolver=charmod.make_attr_resolver(user_id, group_id),
+            max_count=self._cfg_int("dice.max_count", 100),
+            max_faces=self._cfg_int("dice.max_faces", 1000),
+            max_repeat=self._cfg_int("dice.max_repeat", 20),
+        )
+        if outcome is None or outcome.error or outcome.total is None:
+            return None
+        return outcome.total, outcome.detail
+
+    @staticmethod
+    def _cfg_int(key, default):
+        try:
+            return int(get_config(key, default))
+        except (TypeError, ValueError):
+            return default
 
     async def roll_initiative(self, event: AstrMessageEvent, expr: str = None):
 
@@ -113,26 +170,54 @@ class InitiativeMixin:
         dice_min = get_config("initiative.dice_range.min", 1)
         dice_max = get_config("initiative.dice_range.max", 20)
 
+        player_name = user_name
+        detail = ""
+        init_value = None
+
+        expr = (expr or "").strip()
         if not expr:
             init_value = random.randint(dice_min, dice_max)
-            player_name = user_name
-        elif expr[0] == "+":
-            match = re.match(r"\+(\d+)", expr)
-            init_value = random.randint(dice_min, dice_max) + int(match.group(1))
-            player_name = user_name
-        elif expr[0] == "-":
-            match = re.match(r"\-(\d+)", expr)
-            init_value = random.randint(dice_min, dice_max) - int(match.group(1))
-            player_name = user_name
         else:
-            match = re.match(r"(\d+)", expr)
-            init_value = int(match.group(1))
-            player_name = expr[match.end():]
-            if not player_name:
-                player_name = user_name
+            core_expr, maybe_name = self._split_player_name(expr)
+            compact = core_expr.replace(" ", "")
+
+            modifier_match = re.fullmatch(r"([+-])(\d+)", compact)
+            plain_match = re.fullmatch(r"(\d+)", compact)
+
+            if modifier_match:
+                # v2 行为：.ri +3 / .ri -2 → 掷先攻骰再加减调整值
+                adjust = int(modifier_match.group(2))
+                init_value = random.randint(dice_min, dice_max) + (
+                    adjust if modifier_match.group(1) == "+" else -adjust
+                )
+                player_name = maybe_name or user_name
+            elif plain_match:
+                # v2 行为：.ri 12 [名字] → 直接设定先攻值
+                init_value = int(plain_match.group(1))
+                player_name = maybe_name or user_name
+            else:
+                # v3 新增：.ri 1d20+3 / .ri 敏捷/5 → 走表达式引擎（支持 @属性）
+                rolled = self._roll_initiative_expression(core_expr, user_id, group_id)
+                if rolled is not None:
+                    init_value, detail = rolled
+                    player_name = maybe_name or user_name
+                else:
+                    # 回落 v2 的「数字 + 名字」解析
+                    fallback = re.match(r"(\d+)", core_expr)
+                    if not fallback:
+                        yield event.plain_result(
+                            await self.say(
+                                event,
+                                "[错误] 用法: .ri [+/-n] | [数值] [角色名] | [表达式] [角色名]",
+                                "ooc",
+                            )
+                        )
+                        return
+                    init_value = int(fallback.group(1))
+                    player_name = (core_expr[fallback.end():].strip() or maybe_name or user_name)
 
         # 先攻值范围限制
-        init_value = max(-9999, min(init_value, 9999))
+        init_value = max(-9999, min(int(init_value), 9999))
         # 角色名长度限制
         player_name = player_name[:50].strip() or user_name
 
@@ -140,22 +225,34 @@ class InitiativeMixin:
         self.remove_by_name(player_name, group_id)
         self.add_item(item, group_id)
         added_text = get_output("initiative.added", player_name=player_name, init_value=init_value)
+        if detail:
+            added_text = f"{added_text}\n{detail}"
         added_text = await self._beautify(added_text, event)
         yield event.plain_result(added_text)
         async for result in self.initiative(event):
             yield result
 
-    @filter.command("ed")
     async def end_current_round(self, event: AstrMessageEvent):
         group_id = event.get_group_id()
-        if group_id not in init_list or not init_list[group_id]:
+        items, current_index = self._load_init(group_id)
+        if not items:
             yield event.plain_result(get_output("initiative.empty_no_advance"))
             return
-        if group_id not in current_index:
-            current_index[group_id] = 0
-        current_item = init_list[group_id][current_index[group_id]]
+
+        if current_index < 0 or current_index >= len(items):
+            current_index = 0
+            self._save_init(group_id, items, current_index)
+
+        current_item = items[current_index]
         next_item = self.next_turn(group_id)
         if not next_item:
             yield event.plain_result(get_output("initiative.empty_no_advance"))
         else:
-            yield event.plain_result(get_output("initiative.turn_end", current_name=current_item.name, next_name=next_item.name, next_init=next_item.init_value))
+            yield event.plain_result(
+                get_output(
+                    "initiative.turn_end",
+                    current_name=current_item.name,
+                    next_name=next_item.name,
+                    next_init=next_item.init_value,
+                )
+            )

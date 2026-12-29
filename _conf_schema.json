@@ -15,6 +15,19 @@
         "type": "bool",
         "hint": "仅影响还没有开关记录的群 / 私聊会话",
         "default": true
+      },
+      "at_command": {
+        "description": "允许 @骰娘 免前缀触发命令",
+        "type": "bool",
+        "hint": "开启后群内发送「@骰娘 .r 1d100」等价于「.r 1d100」",
+        "default": true
+      },
+      "at_names": {
+        "description": "@ 触发的骰娘昵称（文本兜底）",
+        "type": "list",
+        "items": { "type": "string" },
+        "hint": "平台能提供 At 组件时无需填写；仅在消息以「@昵称 指令」开头时用于兜底识别",
+        "default": []
       }
     }
   },
@@ -568,10 +581,20 @@
             "type": "text",
             "default": "我不能在这个平台修改群昵称QAQ"
           },
+          "group_only": {
+            "description": "在私聊中使用 .sn",
+            "type": "text",
+            "default": "群名片只能在群聊里修改哦~"
+          },
           "no_character": {
             "description": "人物卡未找到 (变量: id)",
             "type": "text",
             "default": "人物卡 ID {id} 未找到"
+          },
+          "failed": {
+            "description": "平台接口调用失败",
+            "type": "text",
+            "default": "群名片修改失败（平台接口报错或没有权限）"
           },
           "success": {
             "description": "修改成功",
@@ -1083,6 +1106,13 @@
     "type": "object",
     "hint": "配置掷骰的默认参数和限制",
     "items": {
+      "engine": {
+        "description": "表达式引擎",
+        "type": "string",
+        "options": ["auto", "v2", "legacy"],
+        "hint": "auto=已安装 d20 时用表达式引擎 v2，否则回落旧解析器；v2=强制 v2（未安装时仍会回落）；legacy=只用 v2 旧正则解析器",
+        "default": "auto"
+      },
       "default_faces": {
         "description": "默认骰子面数",
         "type": "int",
@@ -1356,6 +1386,32 @@
         "type": "int",
         "default": 95,
         "slider": { "min": 1, "max": 100, "step": 1 }
+      }
+    }
+  },
+  "ooc": {
+    "description": "OOC 发言括号规则",
+    "type": "object",
+    "hint": "日志开启期间，骰娘的非游戏发言（简介、开关确认、报错与用法提示等）统一包进（ ）且不写入日志；掷骰、检定、小结、配图说明照常入日志",
+    "items": {
+      "enabled": {
+        "description": "启用 OOC 括号规则",
+        "type": "bool",
+        "hint": "关闭后骰娘发言不再自动加括号（也不影响日志写入逻辑：ooc 仍不写入日志）",
+        "default": true
+      }
+    }
+  },
+  "nick": {
+    "description": "群名片（.sn）",
+    "type": "object",
+    "hint": ".sn 会把人物卡名与 HP / SAN / DEX 写进群名片",
+    "items": {
+      "max_bytes": {
+        "description": "群名片最大长度（UTF-8 字节，一个汉字算 3 字节）",
+        "type": "int",
+        "hint": "QQ 群名片上限约 60 字节。超长时依次去掉 DEX、压缩卡名、硬截断；设为 0 表示不限制",
+        "default": 60
       }
     }
   },

@@ -34,7 +34,11 @@ class LLMToolsMixin:
             return self._BOT_DISABLED
         expression = expression.strip()[:200]
         name = await self.get_roll_display_name(event)
-        return dice_mod.handle_roll_dice(expression, name=name)
+        return dice_mod.handle_roll_dice(
+            expression,
+            name=name,
+            attr_resolver=charmod.make_attr_resolver(event.get_sender_id(), event.get_group_id()),
+        )
 
     @filter.llm_tool(name="skill_check")
     async def llm_tool_skill_check(self, event: AstrMessageEvent, skill_name: str, skill_value: int) -> Optional[str]:
@@ -62,11 +66,11 @@ class LLMToolsMixin:
         if not bot_switch.is_enabled(bot_switch.session_key(event)):
             return self._BOT_DISABLED
         user_id = event.get_sender_id()
-        chara_data = charmod.get_current_character(user_id)
+        chara_data = charmod.get_character_for_session(user_id, event.get_group_id())
         if not chara_data:
             return get_output("pc.show.no_active")
         roll_result, san_value, result_msg, loss, new_san = sanity.san_check(chara_data, loss_formula)
-        chara_data["attributes"]["san"] = new_san
+        charmod.set_attr_value(chara_data.setdefault("attributes", {}), "san", new_san)
         charmod.save_character(user_id, chara_data["id"], chara_data)
         if new_san == 0:
             return get_output("san.check_result.zero", name=chara_data["name"], roll_result=roll_result, san_value=san_value, result_msg=result_msg, loss=loss, new_san=new_san)

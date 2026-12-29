@@ -5,7 +5,7 @@
   AstrBot 中 @event_message_type 和 @filter.command 是互斥的调度链——
   一旦插件注册了 @event_message_type 处理器，@filter.command 就不会被调度。
   因此本插件将所有命令路由集中在 identify_command() 中处理，
-  各 Mixin 类上的 @filter.command 装饰器仅作文档标注，不影响实际路由。
+  各 Mixin 类不再挂任何命令装饰器（router 是唯一入口）。
 """
 
 import re
@@ -15,6 +15,11 @@ from ..component.astrbot_compat import AstrMessageEvent, filter, event_message_t
 from ..component import bot_switch
 from ..component.output import get_config
 from ..component.platform_adapter import get_adapter
+
+try:  # 插件包内导入
+    from ..core import args as args_mod
+except ImportError:  # 单测把插件目录当作顶层路径时
+    from core import args as args_mod  # type: ignore
 
 # 撤回事件的 notice_type
 NOTICE_GROUP_RECALL = "group_recall"
@@ -26,9 +31,11 @@ NOTICE_FRIEND_RECALL = "friend_recall"
 PLUGIN_COMMANDS = {
     "r", "rd", "rh", "ra", "rab", "rap", "en",
     "sc", "ti", "li", "ri", "init", "ed",
-    "coc", "dnd", "dicehelp", "fireball", "jrrp", "setcoc",
+    "coc", "dnd", "dicehelp", "help", "fireball", "jrrp", "setcoc",
     "bot", "dismiss", "st", "sn", "pc", "log",
 }
+
+# 掷骰「表达式 / 备注」切分见 core/args.py 的 split_roll_expr()（纯逻辑，可单测）
 
 
 class RouterMixin:
@@ -64,21 +71,86 @@ class RouterMixin:
         except Exception as e:
             print(f"[TRPGDice] 处理撤回事件出错: {e}")
 
+    # ----------------- @骰娘 免前缀触发 -----------------
+
+    def _extract_mention_text(self, event: AstrMessageEvent) -> str:
+        """若消息以 @骰娘 开头，返回去掉 @ 之后的文本；否则返回空串。"""
+        if not get_config("bot.at_command", True):
+            return ""
+
+        self_id = ""
+        try:
+            self_id = str(event.get_self_id() or "")
+        except Exception:
+            self_id = ""
+
+        components = getattr(event.message_obj, "message", None) or []
+        mentioned = False
+        texts = []
+        for comp in components:
+            if comp is None:
+                continue
+            name = type(comp).__name__.lower()
+            target = getattr(comp, "qq", None) or getattr(comp, "target", None)
+            if name == "at" or target:
+                if self_id and str(target or "") == self_id:
+                    mentioned = True
+                continue
+            text = getattr(comp, "text", None)
+            if isinstance(text, str):
+                texts.append(text)
+
+        if mentioned:
+            return "".join(texts).strip()
+
+        # 文本兜底：配置 bot.at_names 里的昵称
+        names = get_config("bot.at_names", []) or []
+        if isinstance(names, str):
+            names = [names]
+        message_str = str(getattr(event.message_obj, "message_str", "") or "")
+        for nick in names:
+            nick = str(nick or "").strip()
+            if not nick:
+                continue
+            for prefix in (f"@{nick} ", f"@{nick}", f"＠{nick} ", f"＠{nick}"):
+                if message_str.startswith(prefix):
+                    return message_str[len(prefix):].strip()
+        return ""
+
+    @staticmethod
+    def _looks_like_command(text: str) -> bool:
+        match = re.match(r"^([a-zA-Z]+)", text or "")
+        return bool(match) and match.group(1).lower() in PLUGIN_COMMANDS
+
     # 日志收集 + 全部命令路由（@event_message_type 在 AstrBot 中会先于 @filter.command 消费事件）
     @event_message_type(EventMessageType.ALL)
     async def identify_command(self, event: AstrMessageEvent):
-        message = event.message_obj.message_str
+        message = event.message_obj.message_str or ""
 
         # 先解析命令词，再决定是否记录日志：
         # 插件被 .bot off 关闭后不再产生任何后台行为（包括日志落盘）。
         raw_message = message
+        source_text = message
         message_after_prefix = ""
         cmd = ""
         expr_raw = ""
 
-        if any(message.startswith(prefix) for prefix in self.wakeup_prefix):
+        has_prefix, rest = args_mod.strip_prefix(source_text)
+        if not has_prefix:
+            # @骰娘 免前缀触发：@星星 .r 1d100 等价 .r 1d100
+            at_text = self._extract_mention_text(event)
+            if at_text:
+                at_has_prefix, _ = args_mod.strip_prefix(at_text)
+                if at_has_prefix:
+                    source_text = at_text
+                elif self._looks_like_command(at_text):
+                    source_text = "." + at_text
+                raw_message = source_text
+                has_prefix, rest = args_mod.strip_prefix(source_text)
+
+        if has_prefix:
             # 从原始消息（保留空格）中提取命令词，避免 "pc list" → "pclist" 的合并问题
-            message_after_prefix = message[1:]
+            message_after_prefix = rest
             m_space = re.match(r'^([a-z]+)', message_after_prefix, re.I)
             if m_space:
                 cmd = m_space.group(1).lower()
@@ -189,17 +261,16 @@ class RouterMixin:
 
         # ===================== r / rh =====================
         elif cmd[0] == "r":
-            r_match = re.match(r'(\d+#[0-9]*[dD][0-9]+(?:[kK]\d+)?(?:[+\-*][0-9]+(?:[dD][0-9]+)?)*)', message[1:])
-            if not r_match:
-                r_match = re.match(r'([0-9]*[dD][0-9]+(?:[kK]\d+)?(?:[+\-*][0-9]+(?:[dD][0-9]+)?)*)', message[1:])
-            if r_match:
-                expr = r_match.group(1)
-                remark = message[1 + len(expr):].strip()[:100]
+            # 注意：cmd 可能是 "r" 或 "rh"，不能再用 message[1:]（v2 会把 .rh 1d20 截成 "h1d20"）
+            tail = message[len(cmd):] if message[:len(cmd)].lower() == cmd else message[1:]
+            expr, remark = args_mod.split_roll_expr(tail)
+            if not expr or not args_mod.has_dice(expr):
+                # v2 行为：没解析出骰子表达式时按默认面数掷，且不带备注
+                default_dice = get_config("dice.default_faces", 100)
+                expr = f"1d{default_dice}"
+                remark = None
             else:
-                expr = message[1:].strip()
-                if not expr or not re.match(r'(\d*)[dD](\d+)', expr):
-                    default_dice = get_config("dice.default_faces", 100)
-                    expr = f"1d{default_dice}"
+                remark = remark[:100] or None
 
         # ===================== 命令分发 =====================
         # --- 掷骰 ---
@@ -224,7 +295,7 @@ class RouterMixin:
         # --- COC 技能 ---
         elif cmd == "ra":
             if not expr_raw:
-                yield event.plain_result("[错误] 用法: .ra 技能名 [技能值]")
+                yield event.plain_result(await self.say(event, "[错误] 用法: .ra 技能名 [技能值]", "ooc"))
                 return
             text = await self.roll_attribute(event, expr_raw, skill_value)
             if text:
@@ -234,7 +305,7 @@ class RouterMixin:
                     yield event.plain_result(text)
         elif cmd == "rab":
             if not expr_raw:
-                yield event.plain_result("[错误] 用法: .rab [n] 技能名 [技能值]")
+                yield event.plain_result(await self.say(event, "[错误] 用法: .rab [n] 技能名 [技能值]", "ooc"))
                 return
             text = await self.roll_attribute_bonus(event, dice_count, expr_raw, skill_value)
             if text:
@@ -244,7 +315,7 @@ class RouterMixin:
                     yield event.plain_result(text)
         elif cmd == "rap":
             if not expr_raw:
-                yield event.plain_result("[错误] 用法: .rap [n] 技能名 [技能值]")
+                yield event.plain_result(await self.say(event, "[错误] 用法: .rap [n] 技能名 [技能值]", "ooc"))
                 return
             text = await self.roll_attribute_penalty(event, dice_count, expr_raw, skill_value)
             if text:
@@ -254,7 +325,7 @@ class RouterMixin:
                     yield event.plain_result(text)
         elif cmd == "en":
             if not expr_raw:
-                yield event.plain_result("[错误] 用法: .en 技能名 [技能值]")
+                yield event.plain_result(await self.say(event, "[错误] 用法: .en 技能名 [技能值]", "ooc"))
                 return
             text = await self.pc_grow_up(event, expr_raw, skill_value)
             if text:
@@ -271,7 +342,9 @@ class RouterMixin:
             #   .sc 1d9     → 仅指定失败损失，成功不扣 san
             if not expr_raw:
                 sc_formula = "1d6/1d10"
-                yield event.plain_result("⚠️ 未指定理智损失公式，将使用默认值：成功扣 1d6 / 失败扣 1d10")
+                yield event.plain_result(
+                    await self.say(event, "⚠️ 未指定理智损失公式，将使用默认值：成功扣 1d6 / 失败扣 1d10", "ooc")
+                )
             elif "/" in expr_raw:
                 sc_formula = expr_raw
             elif " " in expr_raw.strip():
@@ -330,11 +403,14 @@ class RouterMixin:
         elif cmd == "dicehelp":
             async for result in self.help(event):
                 yield result
+        elif cmd == "help":
+            async for result in self.help_topic(event, expr_raw):
+                yield result
         elif cmd == "fireball":
             try:
                 ring = int(expr_raw) if expr_raw else 3
             except ValueError:
-                yield event.plain_result("[错误] 用法: .fireball [环位] (3-20)")
+                yield event.plain_result(await self.say(event, "[错误] 用法: .fireball [环位] (3-20)", "ooc"))
                 return
             async for result in self.fireball_cmd(event, ring):
                 yield result
@@ -357,14 +433,35 @@ class RouterMixin:
 
         # --- 人物卡属性 ---
         elif cmd == "st":
-            parts = raw_message[1:].strip().split(maxsplit=1)
-            if len(parts) >= 2:
-                attrs = parts[1]
-                attr_parts = attrs.split(maxsplit=1)
-                async for result in self.status(event, attr_parts[0] if len(attr_parts) >= 1 else "", attr_parts[1] if len(attr_parts) >= 2 else ""):
+            st_parts = raw_message[1:].strip().split(maxsplit=2)
+            sub_raw = st_parts[1].strip() if len(st_parts) >= 2 else ""
+            sub_cmd = sub_raw.lower()
+            rest = st_parts[2] if len(st_parts) >= 3 else ""
+
+            if sub_cmd == "bind":
+                async for result in self.st_bind(event):
+                    yield result
+            elif sub_cmd == "unbind":
+                async for result in self.st_unbind(event):
+                    yield result
+            elif sub_cmd == "export":
+                async for result in self.st_export(event):
+                    yield result
+            elif sub_cmd == "import":
+                async for result in self.st_import(event, rest):
+                    yield result
+            elif len(st_parts) >= 2:
+                async for result in self.status(event, sub_raw, rest):
                     yield result
             else:
-                yield event.plain_result("[错误] 用法: .st 属性名[+/-/*]值  (如 .st san+5 或 .st hp+2d6)")
+                yield event.plain_result(
+                    await self.say(
+                        event,
+                        "[错误] 用法: .st 属性名[+/-/*]值  (如 .st san+5 或 .st hp+2d6)\n"
+                        "其它子命令: .st bind / .st unbind / .st export / .st import <JSON>",
+                        "ooc",
+                    )
+                )
         elif cmd == "sn":
             async for result in self.filter_set_nickname(event):
                 yield result
@@ -380,7 +477,7 @@ class RouterMixin:
                 name = rest_parts[0] if rest_parts else None
                 attrs = rest_parts[1] if len(rest_parts) >= 2 else ""
                 if not name:
-                    yield event.plain_result("[错误] 用法: .pc create <名称> [属性值]")
+                    yield event.plain_result(await self.say(event, "[错误] 用法: .pc create <名称> [属性值]", "ooc"))
                     return
                 async for result in self.pc_create_character(event, name, attrs):
                     yield result
@@ -393,7 +490,7 @@ class RouterMixin:
                     yield result
             elif sub_cmd == "change":
                 if not rest:
-                    yield event.plain_result("[错误] 用法: .pc change <名称>")
+                    yield event.plain_result(await self.say(event, "[错误] 用法: .pc change <名称>", "ooc"))
                     return
                 async for result in self.pc_change_character(event, rest):
                     yield result
@@ -402,18 +499,20 @@ class RouterMixin:
                 attr = upd_parts[0] if upd_parts else ""
                 val = upd_parts[1] if len(upd_parts) >= 2 else ""
                 if not attr:
-                    yield event.plain_result("[错误] 用法: .pc update <属性名> <值/公式>")
+                    yield event.plain_result(await self.say(event, "[错误] 用法: .pc update <属性名> <值/公式>", "ooc"))
                     return
                 async for result in self.pc_update_character(event, attr, val):
                     yield result
             elif sub_cmd == "delete":
                 if not rest:
-                    yield event.plain_result("[错误] 用法: .pc delete <名称>")
+                    yield event.plain_result(await self.say(event, "[错误] 用法: .pc delete <名称>", "ooc"))
                     return
                 async for result in self.pc_delete_character(event, rest):
                     yield result
             else:
-                yield event.plain_result("[提示] pc 子命令: create / show / list / change / update / delete")
+                yield event.plain_result(
+                    await self.say(event, "[提示] pc 子命令: create / show / list / change / update / delete", "ooc")
+                )
 
         # --- 日志管理 (log) ---
         elif cmd == "log":
@@ -438,14 +537,14 @@ class RouterMixin:
             elif sub_cmd.startswith("del"):
                 parts_check = raw_message[1:].strip().split()
                 if len(parts_check) < 3:
-                    yield event.plain_result("[错误] 用法: .log del <日志名>")
+                    yield event.plain_result(await self.say(event, "[错误] 用法: .log del <日志名>", "ooc"))
                     return
                 async for result in self.cmd_log_del(event):
                     yield result
             elif sub_cmd.startswith("get"):
                 parts_check = raw_message[1:].strip().split()
                 if len(parts_check) < 3:
-                    yield event.plain_result("[错误] 用法: .log get <日志名>")
+                    yield event.plain_result(await self.say(event, "[错误] 用法: .log get <日志名>", "ooc"))
                     return
                 async for result in self.cmd_log_get(event):
                     yield result
@@ -457,5 +556,9 @@ class RouterMixin:
                     yield result
             else:
                 yield event.plain_result(
-                    "[提示] log 子命令: new / on / off / end / list / del / get / stat / draw"
+                    await self.say(
+                        event,
+                        "[提示] log 子命令: new / on / off / end / list / del / get / stat / draw",
+                        "ooc",
+                    )
                 )

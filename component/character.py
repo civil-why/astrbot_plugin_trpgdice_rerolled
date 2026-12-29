@@ -6,6 +6,13 @@ import re
 
 from .output import get_output
 
+try:  # 插件包内导入
+    from ..core import storage
+    from ..core import synonyms
+except ImportError:  # 单测把插件目录当作顶层路径时
+    from core import storage  # type: ignore
+    from core import synonyms  # type: ignore
+
 # 人物卡名称：仅允许中英文、数字、空格、下划线和连字符，最长 40 字
 _NAME_PATTERN = re.compile(r'^[\u4e00-\u9fa5a-zA-Z0-9 _\-]{1,40}$')
 # 属性名：同上，最长 20 字
@@ -13,6 +20,9 @@ _ATTR_PATTERN = re.compile(r'^[\u4e00-\u9fa5a-zA-Z0-9_]{1,20}$')
 
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_FOLDER = os.path.join(PLUGIN_DIR, "..", "chara_data")
+
+EXPORT_VERSION = 1
+
 
 def get_user_folder(user_id: str):
     """
@@ -31,9 +41,18 @@ def get_all_characters(user_id: str):
     for filename in os.listdir(folder):
         if filename.endswith(".json"):
             path = os.path.join(folder, filename)
-            with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                characters[data["name"]] = data["id"]
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            except (OSError, ValueError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            name = data.get("name")
+            chara_id = data.get("id")
+            if not name or not chara_id:
+                continue
+            characters[name] = chara_id
     return characters
 
 def get_character_file(user_id: str, chara_id: str):
@@ -78,118 +97,54 @@ def load_character(user_id: str, chara_id: str):
     """
     加载指定人物卡的数据（字典），不存在则返回None。
     """
+    if not chara_id:
+        return None
     path = get_character_file(user_id, chara_id)
     if os.path.exists(path):
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return None
     return None
 
 def save_character(user_id: str, chara_id: str, data: dict):
     """
-    保存人物卡数据到文件，并在写回前把常见同义词组同步更新。
-    同义词组中任意一个字段在某个容器（data 或其子 dict）存在时，
-    将把该容器内所有同义词字段更新为该出现字段的值。
+    保存人物卡数据到文件（原子写：tmp + os.replace）。
+
+    v3 起不再做「同义词写时复制」：属性读取走 core.synonyms 读时归一化，
+    写入时由 set_attr_value 只同步该卡里已存在的同义词键。
     """
     path = get_character_file(user_id, chara_id)
+    tmp_path = path + ".tmp"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=4, ensure_ascii=False)
+        os.replace(tmp_path, path)
+    except OSError:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        raise
 
-    # 同义词组（每组第一个为“代表/优先检查字段”，但最终会把组内所有字段设为同一值）
-    SYNONYMS = [
-        ["力量", "str"],
-        ["敏捷", "dex"],
-        ["意志", "pow"],
-        ["体质", "con"],
-        ["外貌", "app"],
-        ["教育", "知识", "edu"],
-        ["体型", "siz"],
-        ["智力", "灵感", "int"],
-        ["san", "san值", "理智", "理智值"],
-        ["幸运", "运气"],
-        ["mp", "魔法"],
-        ["hp", "体力", "max_hp"],
-        ["max_san"],
 
-        # 技能/替代名（根据你给出的列表合并）
-        ["计算机", "计算机使用", "电脑"],
-        ["会计"],
-        ["人类学"],
-        ["估价"],
-        ["考古学"],
-        ["取悦"],
-        ["攀爬"],
-        ["电脑", "计算机"],  # 重复安全
-        ["信用", "信誉", "信用评级"],
-        ["克苏鲁", "克苏鲁神话", "cm"],
-        ["乔装"],
-        ["闪避"],
-        ["汽车", "驾驶", "汽车驾驶"],
-        ["电气维修"],
-        ["电子学"],
-        ["话术"],
-        ["斗殴"],
-        ["手枪"],
-        ["急救"],
-        ["历史"],
-        ["恐吓"],
-        ["跳跃"],
-        ["拉丁语"],
-        ["母语"],
-        ["法律"],
-        ["图书馆", "图书馆使用"],
-        ["聆听"],
-        ["开锁", "撬锁", "锁匠"],
-        ["机械维修"],
-        ["医学"],
-        ["博物学", "自然学"],
-        ["领航", "导航"],
-        ["神秘学"],
-        ["重型操作", "重型机械", "操作重型机械", "重型"],
-        ["说服"],
-        ["精神分析"],
-        ["心理学"],
-        ["骑术"],
-        ["妙手"],
-        ["侦查"],
-        ["潜行"],
-        ["生存"],
-        ["游泳"],
-        ["投掷"],
-        ["追踪"],
-        ["驯兽"],
-        ["潜水"],
-        ["爆破"],
-        ["读唇"],
-        ["催眠"],
-        ["炮术"],
-        ["max_hp"],  # 已包含在 hp 组，但再列一次无伤
-        ["max_san"],  # 同上
-    ]
+# ----------------- 属性读写（同义词归一化） -----------------
 
-    # helper: 给单个容器（dict）同步同义词组
-    def sync_container(container: dict):
-        if not isinstance(container, dict):
-            return
-        for group in SYNONYMS:
-            # 查找组内在容器中存在的键（保留顺序）
-            present_keys = [k for k in group if k in container]
-            if not present_keys:
-                continue
-            # 以第一个出现的键的值作为统一值
-            value = container[present_keys[0]]
-            # 将组中所有键都写回该值（无则新增）
-            for k in group:
-                container[k] = value
+def resolve_attr_key(attributes: dict, key: str):
+    """返回该卡中与 key 同义且实际存在的键；不存在返回 None。"""
+    return synonyms.resolve_key(attributes, key)
 
-    # 对主 data 同步
-    sync_container(data)
 
-    # 对 data 下的所有直接子 dict 也同步（常见的 attributes/skills 等）
-    for k, v in list(data.items()):
-        if isinstance(v, dict):
-            sync_container(v)
+def get_attr_value(attributes: dict, key: str, default=None):
+    """按同义词归一化读取属性值。"""
+    return synonyms.get_value(attributes, key, default)
 
-    # 最后写回文件
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=4, ensure_ascii=False)
+
+def set_attr_value(attributes: dict, key: str, value, allow_new: bool = False):
+    """写入属性值并同步该卡中已存在的同义词键；返回实际写入的键名或 None。"""
+    return synonyms.set_value(attributes, key, value, allow_new=allow_new)
 
 
 def get_skill_value(user_id: str, skill_name: str):
@@ -197,9 +152,159 @@ def get_skill_value(user_id: str, skill_name: str):
     获取当前选中人物卡的某项技能值，不存在则返回0。
     """
     chara_data = get_current_character(user_id)
-    if not chara_data or skill_name not in chara_data["attributes"]:
+    if not chara_data:
         return 0
-    return chara_data["attributes"][skill_name]
+    value = get_attr_value(chara_data.get("attributes", {}), skill_name, 0)
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+# ----------------- 群内绑卡 / 会话解析 -----------------
+
+def resolve_character_id(user_id: str, group_id=None):
+    """检定用卡解析顺序：群内绑定卡 → 用户当前卡 → None。"""
+    if group_id:
+        bound = storage.get_binding(group_id, user_id)
+        if bound:
+            if load_character(user_id, bound):
+                return bound
+            # 绑定的卡已被删除：清理失效绑定
+            storage.delete_binding(group_id, user_id)
+    return get_current_character_id(user_id)
+
+
+def get_character_for_session(user_id: str, group_id=None):
+    """按会话（群）解析人物卡数据；没有则返回 None。"""
+    chara_id = resolve_character_id(user_id, group_id)
+    if not chara_id:
+        return None
+    return load_character(user_id, chara_id)
+
+
+def get_skill_value_for_session(user_id: str, skill_name: str, group_id=None):
+    """按会话解析技能值（群绑卡优先），不存在返回 0。"""
+    chara_data = get_character_for_session(user_id, group_id)
+    if not chara_data:
+        return 0
+    value = get_attr_value(chara_data.get("attributes", {}), skill_name, 0)
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def get_character_name_for_session(user_id: str, group_id=None):
+    """按会话解析人物卡名；没有人物卡时返回 None。"""
+    chara_data = get_character_for_session(user_id, group_id)
+    if not chara_data:
+        return None
+    name = str(chara_data.get("name") or "").strip()
+    return name or None
+
+
+def make_attr_resolver(user_id: str, group_id=None):
+    """构造表达式引擎的 @属性 解析器。"""
+    def resolver(key: str):
+        chara_data = get_character_for_session(user_id, group_id)
+        if not chara_data:
+            return None
+        value = get_attr_value(chara_data.get("attributes", {}), key, None)
+        if value is None:
+            return None
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
+    return resolver
+
+
+def bind_current_character(user_id: str, group_id):
+    """把当前人物卡绑定到本群，返回 (是否成功, 提示文本)。"""
+    if not group_id:
+        return False, "绑卡只能在群聊中使用。"
+    chara_id = get_current_character_id(user_id)
+    if not chara_id:
+        return False, "未选择人物卡（先用 .pc change 切换）。"
+    data = load_character(user_id, chara_id)
+    if not data:
+        return False, f"人物卡 ID {chara_id} 不存在。"
+    if not storage.set_binding(group_id, user_id, chara_id):
+        return False, "写入绑定失败（存储不可用）。"
+    return True, f"已把人物卡「{data.get('name', '')}」绑定到本群，本群检定默认使用它。"
+
+
+def unbind_character(user_id: str, group_id):
+    """解除本群绑卡，返回 (是否成功, 提示文本)。"""
+    if not group_id:
+        return False, "解绑只能在群聊中使用。"
+    if not storage.get_binding(group_id, user_id):
+        return False, "本群没有绑定人物卡。"
+    storage.delete_binding(group_id, user_id)
+    return True, "已解除本群的人物卡绑定，恢复使用全局当前卡。"
+
+
+# ----------------- 导入 / 导出 -----------------
+
+def export_character(user_id: str, chara_id: str = None):
+    """导出人物卡为可分发的字典；没有卡返回 None。"""
+    chara_id = chara_id or get_current_character_id(user_id)
+    if not chara_id:
+        return None
+    data = load_character(user_id, chara_id)
+    if not data:
+        return None
+    return {
+        "plugin": "astrbot_plugin_trpgdice_rerolled",
+        "version": EXPORT_VERSION,
+        "character": {
+            "name": data.get("name", ""),
+            "attributes": dict(data.get("attributes", {}) or {}),
+        },
+    }
+
+
+def import_character(user_id: str, payload):
+    """导入人物卡，返回 (是否成功, 提示文本)。
+
+    支持本插件导出结构（含 character 字段）与裸人物卡字典 {"name", "attributes"}。
+    """
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            return False, "导入失败：不是合法的 JSON。"
+    if not isinstance(payload, dict):
+        return False, "导入失败：数据结构不正确。"
+
+    body = payload.get("character") if isinstance(payload.get("character"), dict) else payload
+    name = sanitize_name(str(body.get("name") or "").strip())
+    if not name:
+        return False, "导入失败：缺少人物卡名称。"
+
+    raw_attrs = body.get("attributes")
+    if not isinstance(raw_attrs, dict):
+        return False, "导入失败：缺少 attributes 字段。"
+
+    attributes = {}
+    for key, value in raw_attrs.items():
+        if not isinstance(key, str) or not is_valid_attr_name(key):
+            continue
+        try:
+            attributes[key] = max(0, min(int(value), 9999))
+        except (TypeError, ValueError):
+            continue
+    if not attributes:
+        return False, "导入失败：没有可用的属性。"
+
+    if name in get_all_characters(user_id):
+        return False, f"人物卡 [{name}] 已存在，请先 .pc delete {name} 或改用 .st 导入属性。"
+
+    create_character(user_id, name, attributes)
+    return True, f"已导入人物卡「{name}」（{len(attributes)} 项属性）并设为当前卡。"
+
 
 def sanitize_name(name: str) -> str:
     """清理人物卡名称，去掉非法字符并截断至 40 字。"""
@@ -298,33 +403,20 @@ def delete_character(user_id: str, name: str):
         set_current_character(user_id, None)
     return True, chara_to_delete_id
 
-def set_nickname(user_id: str, chara_id: str, nickname: str):
-    """
-    为指定人物卡设置昵称。
-    """
-    chara = load_character(user_id, chara_id)
-    if chara:
-        chara["nickname"] = nickname
-        save_character(user_id, chara_id, chara)
-        return True
-    
-    
-def grow_up(user_id: str, skill_name: str, skill_value: int = None):
+
+def grow_up(user_id: str, skill_name: str, skill_value: int = None, group_id=None):
     """
     技能成长判定（COC规则）
     不依赖 event，返回结果字符串，由调用端处理发送。
     """
     update_skill_value = False
+    chara_id = resolve_character_id(user_id, group_id)
+    chara_data = load_character(user_id, chara_id) if chara_id else None
 
     # 如果未提供 skill_value，则从当前人物卡读取
     if skill_value is None:
-        skill_value = get_skill_value(user_id, skill_name)
-        chara_id = get_current_character_id(user_id)
-        chara_data = load_character(user_id, chara_id)
+        skill_value = get_skill_value_for_session(user_id, skill_name, group_id)
         update_skill_value = True
-    else:
-        chara_id = get_current_character_id(user_id)
-        chara_data = load_character(user_id, chara_id)
 
     # 校验 skill_value 是否为整数
     try:
@@ -342,8 +434,8 @@ def grow_up(user_id: str, skill_name: str, skill_value: int = None):
         en_value = random.randint(1, 10)
         new_value = skill_value + en_value
         result = get_output("pc.grow.success", skill_name=skill_name, skill_value=skill_value, en_value=en_value, new_value = new_value)
-        if update_skill_value:
-            chara_data["attributes"][skill_name] = skill_value + en_value
+        if update_skill_value and chara_data:
+            set_attr_value(chara_data.setdefault("attributes", {}), skill_name, new_value)
             save_character(user_id, chara_id, chara_data)
     else:
         result = get_output("pc.grow.failure")
@@ -356,3 +448,79 @@ def grow_up(user_id: str, skill_name: str, skill_value: int = None):
         skill_value=skill_value,
         result=result
     )
+
+
+# ----------------- 群名片（.sn） -----------------
+
+def safe_int(value, default: int = 0) -> int:
+    """把任意属性值安全转成 int（外部导入的卡里可能是字符串 / None / 脏数据）。"""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def utf8_len(text: str) -> int:
+    """群名片长度按 UTF-8 字节计（平台限制是字节数，一个汉字算 3 字节）。"""
+    return len(str(text).encode("utf-8"))
+
+
+def build_group_card(chara_data: dict, max_bytes: int = 60) -> str:
+    """按人物卡生成群名片：``名字 HP:当前/上限 SAN:理智 DEX:敏捷``。
+
+    - 所有属性值做安全整数转换，脏数据不会抛异常；
+    - ``max_hp`` **只认卡上的同名键**（同义词表里 ``max_hp`` 与 ``hp`` 同组，
+      走归一化会读回当前 HP），缺失或非法时回落 ``(CON + SIZ) // 10``；
+    - 超过 ``max_bytes``（UTF-8 字节）时依次：砍掉 DEX → 压缩卡名 → 硬截断，
+      保证不会因为超长被平台拒绝。
+    """
+    chara_data = chara_data if isinstance(chara_data, dict) else {}
+    attrs = chara_data.get("attributes", {})
+    attrs = attrs if isinstance(attrs, dict) else {}
+    name = str(chara_data.get("name") or "").strip() or "调查员"
+
+    con = safe_int(get_attr_value(attrs, "con", 0))
+    siz = safe_int(get_attr_value(attrs, "siz", 0))
+    formula_max_hp = (con + siz) // 10
+
+    raw_max_hp = attrs.get("max_hp")  # 只认同名键：max_hp 与 hp 在同义词表里同组
+    max_hp = formula_max_hp if raw_max_hp is None else safe_int(raw_max_hp, formula_max_hp)
+    hp = safe_int(get_attr_value(attrs, "hp", 0))
+    san = safe_int(get_attr_value(attrs, "san", 0))
+    dex = safe_int(get_attr_value(attrs, "dex", 0))
+
+    def compose(card_name: str, with_dex: bool) -> str:
+        parts = [f"HP:{hp}/{max_hp}", f"SAN:{san}"]
+        if with_dex:
+            parts.append(f"DEX:{dex}")
+        stats = " ".join(parts)
+        return f"{card_name} {stats}" if card_name else stats
+
+    try:
+        max_bytes = int(max_bytes)
+    except (TypeError, ValueError):
+        max_bytes = 60
+
+    card = compose(name, True)
+    if max_bytes <= 0 or utf8_len(card) <= max_bytes:
+        return card
+
+    # 1) 先去掉 DEX
+    card = compose(name, False)
+    if utf8_len(card) <= max_bytes:
+        return card
+
+    # 2) 再压缩卡名（至少保留能放下的部分，放不下就只留数值）
+    stats = compose("", False)
+    budget = max_bytes - utf8_len(stats) - 1  # 预留卡名与数值之间的空格
+    trimmed = ""
+    for char in name:
+        if utf8_len(trimmed + char) > budget:
+            break
+        trimmed += char
+    card = compose(trimmed, False)
+    if utf8_len(card) <= max_bytes:
+        return card
+
+    # 3) 兜底：按字节硬截断（数值本身超长的极端情况）
+    return card.encode("utf-8")[:max_bytes].decode("utf-8", "ignore")

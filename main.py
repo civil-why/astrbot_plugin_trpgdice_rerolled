@@ -2,7 +2,8 @@
 星星骰娘-重骰版！AstrBot TRPG 骰子插件主模块。
 
 架构：DicePlugin 通过多重继承组合各 Mixin 的功能模块。
-命令路由集中在 handler/router.py 的 RouterMixin.identify_command() 中处理。
+命令路由集中在 handler/router.py 的 RouterMixin.identify_command() 中处理，
+本文件与各 Mixin 不再挂任何命令装饰器（router 是唯一入口）。
 """
 
 import asyncio
@@ -11,10 +12,11 @@ import time
 from astrbot.api.star import Context, Star, register
 from astrbot.api import AstrBotConfig
 
-from .component.astrbot_compat import filter, AstrMessageEvent
+from .component.astrbot_compat import AstrMessageEvent
 
 from .component import dice as dice_mod
 from .component import illustration as illustration_mod
+from .component import help_topics
 from .component.beautify import (
     assemble_decoration,
     ensure_protocol,
@@ -24,6 +26,11 @@ from .component.output import get_output, get_config, set_config
 from .component.utils import roll_character, format_character, roll_dnd_character, format_dnd_character
 from .component.rules import modify_coc_great_sf_rule_command
 from .component.log import JSONLoggerCore
+
+try:  # 插件包内导入
+    from .core import speak, storage
+except ImportError:  # 单测把插件目录当作顶层路径时
+    from core import speak, storage  # type: ignore
 
 from .handler import (
     DiceMixin,
@@ -38,6 +45,9 @@ from .handler import (
 )
 
 PLUGIN_NAME = "astrbot_plugin_trpgdice_rerolled"
+
+# 单次生成角色数量上限（防止 .coc 99999 刷屏/卡死）
+MAX_CHARACTER_BATCH = 20
 
 logger_core = JSONLoggerCore()
 
@@ -66,6 +76,13 @@ class DicePlugin(
         # 初始化配置系统
         set_config(config)
 
+        # 统一存储层：建表 + 旧存储单向迁移 + 每日备份（任何失败都不阻塞启动）
+        try:
+            for note in storage.init():
+                print(f"[TRPGDice][storage] {note}")
+        except Exception as exc:
+            print(f"[TRPGDice][storage] 初始化异常: {exc}")
+
         super().__init__(context)
 
         # 后台插件页「联动检查」调用的只读接口
@@ -79,8 +96,21 @@ class DicePlugin(
         except Exception:
             pass
 
+    # ======================== 统一发言出口 ============================= #
+
+    async def say(self, event, text: str, kind: str = "ooc", log: bool = True) -> str:
+        """统一发言出口（OOC 括号规则）。
+
+        kind="game"：游戏内容，写入日志；
+        kind="ooc" ：戏外发言，有活跃日志时包（ ）且不写入日志。
+        """
+        if kind != "game" and not bool(get_config("ooc.enabled", True)):
+            # 规则关闭：戏外发言不加括号（本来也不写日志）
+            return text
+        return await speak.say(self, event, text, kind=kind, log=log)
+
     async def save_log(self, group_id, content):
-        # TODO: 昵称应从配置读取，当前硬编码为 "风铃Velinithra"
+        # TODO: 昵称应从配置读取，当前硬编码为 "风铃Velinithra"（按要求保留为测试值）
         await self.logger_core.add_message(
             group_id=group_id,
             user_id="Bot",
@@ -204,34 +234,36 @@ class DicePlugin(
 
     # ======================== 杂项命令 ============================= #
 
-    @filter.command("coc")
     async def generate_coc_character(self, event: AstrMessageEvent, x: int = 1):
+        x = max(1, min(int(x or 1), MAX_CHARACTER_BATCH))
         characters = [roll_character() for _ in range(x)]
         results = []
         for i, char in enumerate(characters):
             results.append(format_character(char, index=i+1))
         text = get_output("character_list.coc", characters="\n\n".join(results))
         text = await self._beautify(text, event)
-        yield event.plain_result(text)
+        yield event.plain_result(await self.say(event, text, "ooc"))
 
-    @filter.command("dnd")
     async def generate_dnd_character(self, event: AstrMessageEvent, x: int = 1):
+        x = max(1, min(int(x or 1), MAX_CHARACTER_BATCH))
         characters = [roll_dnd_character() for _ in range(x)]
         results = []
         for i, char in enumerate(characters):
             results.append(format_dnd_character(char, index=i+1))
         text = get_output("character_list.dnd", characters="\n\n".join(results))
         text = await self._beautify(text, event)
-        yield event.plain_result(text)
+        yield event.plain_result(await self.say(event, text, "ooc"))
 
-    @filter.command("dicehelp")
     async def help(self, event: AstrMessageEvent):
+        """`.dicehelp`：完整帮助（向后兼容）。"""
         help_text = (
             "基础掷骰\n"
             "`/r 1d100` - 掷 1 个 100 面骰\n"
             "`/r 3d6+2d4-1d8` - 掷 3 个 6 面骰 + 2 个 4 面骰 - 1 个 8 面骰\n"
             "`/r 3#1d20` - 掷 1d20 骰 3 次\n"
-            "`/r 10d6k5` - 掷 10 个 6 面骰，保留最高 5 个\n\n"
+            "`/r 10d6k5` - 掷 10 个 6 面骰，保留最高 5 个\n"
+            "`/r (1d6+2)*2` - 支持括号与四则运算（表达式引擎 v2）\n"
+            "`/r 1d100b2` - COC 奖励骰；`/r 1d20+@敏捷/5` - 引用人物卡属性\n\n"
 
             "人物卡管理\n"
             "`/pc create 名称 属性值` - 创建人物卡\n"
@@ -240,7 +272,9 @@ class DicePlugin(
             "`/pc change 名称` - 切换当前人物卡\n"
             "`/pc update 属性 值/公式` - 更新人物卡属性\n"
             "`/pc delete 名称` - 删除人物卡\n"
-            "`/st 属性+值` - 修改属性（没有人物卡时自动以当前昵称建卡）\n\n"
+            "`/st 属性+值` - 修改属性（没有人物卡时自动以当前昵称建卡）\n"
+            "`/st bind` / `/st unbind` - 把当前卡绑定到本群 / 解除绑定\n"
+            "`/st export` / `/st import <JSON>` - 导出 / 导入人物卡\n\n"
 
             "CoC 相关\n"
             "`/coc x` - 生成 x 个 CoC 角色数据\n"
@@ -260,6 +294,7 @@ class DicePlugin(
             "`/init del [角色名]` - 删除角色先攻（默认为用户名）\n"
             "`/ri +/- x` - 以x的调整值投掷先攻\n"
             "`/ri x [角色名]` - 将角色（默认为用户名）的先攻设置为x\n"
+            "`/ri 1d20+3 [角色名]` - 用表达式投先攻（支持 @属性）\n"
             "`/ed` - 结束当前回合\n"
             "`/fireball n` - 施放 n 环火球术，计算伤害\n\n"
 
@@ -267,7 +302,8 @@ class DicePlugin(
             "`/bot` - 查看骰娘简介（可在插件配置中自定义）\n"
             "`/bot off` - 关闭本群骰娘功能（不影响其它群与其他插件）\n"
             "`/bot on` - 重新开启本群\n"
-            "`/dismiss` - 立即让骰娘退出本群（任何人可用）\n\n"
+            "`/dismiss` - 立即让骰娘退出本群（任何人可用）\n"
+            "`@骰娘 .r 1d100` - 群内免前缀触发命令\n\n"
 
             "Log 管理\n"
             "`/log new <日志名>` - 开始新的日志会话\n"
@@ -277,28 +313,31 @@ class DicePlugin(
             "`/log del <日志名>` - 删除日志会话\n"
             "`/log get <日志名>` - 获取日志会话\n"
             "`/log stat <日志名>` - 获取日志会话统计信息\n"
-            "`/log draw [序号|cover|all]` - 用万象画卷把高光画成插图\n"
+            "`/log draw [序号|cover|all]` - 用万象画卷把高光画成插图\n\n"
+
+            "分主题帮助：`/help` 查看目录，`/help r|st|pc|coc|san|init|log|bot|misc`"
         )
 
-        yield event.plain_result(help_text)
+        yield event.plain_result(await self.say(event, help_text, "ooc"))
 
-    @filter.command("fireball")
+    async def help_topic(self, event: AstrMessageEvent, topic: str = ""):
+        """`.help [主题]`：分主题帮助。"""
+        yield event.plain_result(await self.say(event, help_topics.render(topic), "ooc"))
+
     async def fireball_cmd(self, event: AstrMessageEvent, ring: int = 3):
         ring = max(3, min(ring, 20))
         result = dice_mod.fireball(ring)
         result = await self._beautify(result, event)
-        yield event.plain_result(result)
+        yield event.plain_result(await self.say(event, result, "game"))
 
-    @filter.command("jrrp")
     async def roll_RP_cmd(self, event: AstrMessageEvent):
         user_id = event.get_sender_id()
         name = await self.get_roll_display_name(event)
         result = dice_mod.roll_RP(user_id, name)
         result = await self._beautify(result, event)
-        yield event.plain_result(result)
+        yield event.plain_result(await self.say(event, result, "ooc"))
 
-    @filter.command("setcoc")
     async def setcoc_cmd(self, event: AstrMessageEvent, command: str = " "):
         group_id = event.get_group_id()
         result = modify_coc_great_sf_rule_command(group_id, command)
-        yield event.plain_result(result)
+        yield event.plain_result(await self.say(event, result, "ooc"))

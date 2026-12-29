@@ -6,35 +6,69 @@ import hashlib
 from .output import get_output, get_config
 from .rules import great_success_range, great_failure_range, get_great_sf_rule, set_great_sf_rule, GREAT_SF_RULE_DEFAULT, GREAT_SF_RULE_STR
 
+try:  # 插件包内导入
+    from ..engine import evaluator as engine_mod
+except ImportError:  # 单测把插件目录当作顶层路径时
+    from engine import evaluator as engine_mod  # type: ignore
+
 
 def roll_dice(dice_count, dice_faces):
     """掷 `dice_count` 个 `dice_faces` 面骰"""
     return [random.randint(1, dice_faces) for _ in range(dice_count)]
 
 
-def roll_coc_bonus_penalty(base_roll, bonus_dice=0, penalty_dice=0):
-    """奖励骰 / 惩罚骰"""
-    tens_digit = base_roll // 10
-    ones_digit = base_roll % 10
-    if ones_digit == 0:
-        ones_digit = 10
-
-    alternatives = []
-    for _ in range(max(bonus_dice, penalty_dice)):
-        new_tens = random.randint(0, 9)
-        alternatives.append(new_tens * 10 + ones_digit)
-
-    if bonus_dice > 0:
-        return min([base_roll] + alternatives)
-    elif penalty_dice > 0:
-        return max([base_roll] + alternatives)
-    return base_roll
+def _cfg_int(key, default):
+    """读取整数配置，转换失败时返回默认值。"""
+    try:
+        return int(get_config(key, default))
+    except (TypeError, ValueError):
+        return default
 
 
-def parse_dice_expression(expression):
+def _engine_enabled() -> bool:
+    """是否优先使用表达式引擎 v2（配置 dice.engine：auto / v2 / legacy）。"""
+    mode = str(get_config("dice.engine", "auto") or "auto").strip().lower()
+    if mode == "legacy":
+        return False
+    if mode == "v2":
+        return True
+    return engine_mod.available()
+
+
+def parse_dice_expression(expression, attr_resolver=None):
     """
     解析骰子表达式，并格式化输出。
-    支持普通骰、奖励/惩罚骰。
+    返回 (总和, 格式化字符串, 是否连续掷骰)。
+
+    优先走表达式引擎 v2（engine/，基于 d20，支持括号/嵌套/@属性/COC 奖惩骰）；
+    引擎不可用、语法不被支持或配置 dice.engine=legacy 时，回落 v2 旧正则解析器。
+    """
+    if _engine_enabled():
+        outcome = engine_mod.roll(
+            expression,
+            attr_resolver=attr_resolver,
+            max_count=_cfg_int("dice.max_count", 100),
+            max_faces=_cfg_int("dice.max_faces", 1000),
+            max_repeat=_cfg_int("dice.max_repeat", 20),
+            labels={
+                "bonus": get_output("dice.roll_types.bonus") or "奖励骰",
+                "penalty": get_output("dice.roll_types.penalty") or "惩罚骰",
+            },
+        )
+        if outcome is not None:
+            if outcome.error:
+                return None, outcome.error, False
+            if outcome.total is None and not outcome.is_multi:
+                return None, outcome.detail or "掷骰失败", False
+            return outcome.total, outcome.detail, outcome.is_multi
+
+    return _legacy_parse_dice_expression(expression)
+
+
+def _legacy_parse_dice_expression(expression):
+    """
+    v2 旧正则解析器（表达式引擎的 fallback，语义与 v2.1.1 保持一致）。
+    支持普通骰、奖励/惩罚骰、k 保留骰、+-* 与 N# 连掷。
     返回 (总和, 格式化字符串, 是否连续掷骰)
     """
     expression = expression.replace("x", "*").replace("X", "*").strip()
@@ -180,9 +214,9 @@ def parse_dice_expression(expression):
     return total, "\n".join(results), is_multi_roll
 
 
-def handle_roll_dice(expression: str, user_id: str = None, name: str = None, remark=None):
+def handle_roll_dice(expression: str, user_id: str = None, name: str = None, remark=None, attr_resolver=None):
     """处理骰子表达式，返回格式化后的掷骰结果字符串。"""
-    total, result_message, is_multi_roll = parse_dice_expression(expression)
+    total, result_message, is_multi_roll = parse_dice_expression(expression, attr_resolver=attr_resolver)
     if total is None and not is_multi_roll:
         return get_output("dice.normal.error", error=result_message)
     if is_multi_roll:
@@ -194,11 +228,11 @@ def handle_roll_dice(expression: str, user_id: str = None, name: str = None, rem
     return get_output("dice.normal.success", result=result_message, total=total, name=name)
 
 
-def roll_hidden(message: str = None):
+def roll_hidden(message: str = None, attr_resolver=None):
     """私聊掷骰，返回格式化字符串。"""
     default_dice = get_config("dice.default_faces", 100)
     message = message.strip() if message else f"1d{default_dice}"
-    total, result_message, is_multi_roll = parse_dice_expression(message)
+    total, result_message, is_multi_roll = parse_dice_expression(message, attr_resolver=attr_resolver)
     if total is None and not is_multi_roll:
         return get_output("dice.hidden.error", error=result_message)
     return get_output("dice.hidden.success", result=result_message)

@@ -107,7 +107,9 @@ output:
   # ---------- 群昵称 ----------
   nick:
     platform_unsupported: "我不能在这个平台修改群昵称QAQ"
+    group_only: "群名片只能在群聊里修改哦~"
     no_character: "人物卡 ID {id} 未找到"
+    failed: "群名片修改失败（平台接口报错或没有权限）"
     success: "昵称修改成功~"
 
   # ---------- 掷骰 ----------

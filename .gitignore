@@ -47,5 +47,13 @@ data/bot_state.json
 V20_char_sheet/char_sheet.db
 .log
 
+# v3 统一存储层运行时产物
+data/dice.db
+data/dice.db-wal
+data/dice.db-shm
+data/backups/
+data/exports/
+data/*.migrated
+
 #Plugin data
 chara_data

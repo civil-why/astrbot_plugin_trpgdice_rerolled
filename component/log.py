@@ -332,18 +332,18 @@ class JSONLoggerCore:
         await self.persist_group(group_id)
         return True, (name, sec)
 
-    async def halt_session(self, group_id: str) -> Tuple[bool, str]:
-        grp = await self.load_group(group_id)
-
-        unfinished = [n for n, s in grp.items() if not s.get("finished", False)]
-        if not unfinished:
-            return False, get_output("log.no_unfinished_session")
-
-        name = unfinished[-1]
-        del grp[name]
-
-        await self.persist_group(group_id)
-        return True, get_output("log.session_halted", session_name=name)
+    async def has_active_session(self, group_id: str) -> bool:
+        """当前群是否存在进行中的日志会话（OOC 括号规则用）。"""
+        if not group_id:
+            return False
+        try:
+            grp = await self.load_group(str(group_id))
+        except Exception:
+            return False
+        return any(
+            sec.get("end_time") is None and not sec.get("finished", False)
+            for sec in grp.values()
+        )
 
     async def list_sessions(self, group_id: str) -> List[str]:
         grp = await self.load_group(group_id)

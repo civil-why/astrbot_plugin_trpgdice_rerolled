@@ -20,19 +20,19 @@ class DismissMixin:
         """`.dismiss`：立即退群，由 router 派发。"""
         group_id = str(event.get_group_id() or "").strip()
         if not group_id:
-            yield event.plain_result(get_output("bot.dismiss_private"))
+            yield event.plain_result(await self.say(event, get_output("bot.dismiss_private"), "ooc"))
             return
 
         adapter = get_adapter(event)
         if not adapter.supports_group_leave:
-            yield event.plain_result(get_output("bot.dismiss_unsupported"))
+            yield event.plain_result(await self.say(event, get_output("bot.dismiss_unsupported"), "ooc"))
             return
 
         # 先发告别语，再退群（退群后就没有发言权限了）
         farewell = get_output("bot.dismiss")
         if farewell:
             try:
-                await adapter.send_group_message(event, farewell, reply=True)
+                await adapter.send_group_message(event, await self.say(event, farewell, "ooc"), reply=True)
             except Exception:
                 pass
 
@@ -45,5 +45,9 @@ class DismissMixin:
 
         if not left:
             yield event.plain_result(
-                get_output("bot.dismiss_failed", error=error or "平台未返回成功")
+                await self.say(
+                    event,
+                    get_output("bot.dismiss_failed", error=error or "平台未返回成功"),
+                    "ooc",
+                )
             )

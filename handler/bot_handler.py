@@ -104,30 +104,38 @@ class BotMixin:
             return
 
         if sub in _INFO_ALIASES:
-            yield event.plain_result(self.bot_intro_text(event))
+            yield event.plain_result(await self.say(event, self.bot_intro_text(event), "ooc"))
             return
 
-        yield event.plain_result(self._render_bot_text("bot.usage"))
+        yield event.plain_result(await self.say(event, self._render_bot_text("bot.usage"), "ooc"))
 
     async def _bot_switch_on(self, event):
         key = bot_switch.session_key(event)
 
         if bot_switch.is_enabled(key):
-            yield event.plain_result(self._render_bot_text("bot.already_on", self._bot_values(event, True)))
+            yield event.plain_result(
+                await self.say(event, self._render_bot_text("bot.already_on", self._bot_values(event, True)), "ooc")
+            )
             return
 
         bot_switch.set_enabled(key, True, updated_by=event.get_sender_id())
-        yield event.plain_result(self._render_bot_text("bot.on", self._bot_values(event, True)))
+        yield event.plain_result(
+            await self.say(event, self._render_bot_text("bot.on", self._bot_values(event, True)), "ooc")
+        )
 
     async def _bot_switch_off(self, event):
         key = bot_switch.session_key(event)
 
         if not bot_switch.is_enabled(key):
-            yield event.plain_result(self._render_bot_text("bot.already_off", self._bot_values(event, False)))
+            yield event.plain_result(
+                await self.say(event, self._render_bot_text("bot.already_off", self._bot_values(event, False)), "ooc")
+            )
             return
 
         bot_switch.set_enabled(key, False, updated_by=event.get_sender_id())
-        yield event.plain_result(self._render_bot_text("bot.off", self._bot_values(event, False)))
+        yield event.plain_result(
+            await self.say(event, self._render_bot_text("bot.off", self._bot_values(event, False)), "ooc")
+        )
 
     # ------------------------- 文本渲染 -------------------------
     def bot_intro_text(self, event) -> str:
@@ -158,7 +166,9 @@ class BotMixin:
 
         card = "未创建"
         try:
-            chara = charmod.get_current_character(event.get_sender_id())
+            chara = charmod.get_character_for_session(
+                event.get_sender_id(), event.get_group_id()
+            )
             if chara:
                 card = str(chara.get("name") or "未创建")
         except Exception:

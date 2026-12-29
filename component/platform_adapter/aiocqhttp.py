@@ -120,15 +120,34 @@ class AiocqhttpAdapter(BasePlatformAdapter):
         event: AstrMessageEvent,
         card: str,
     ) -> bool:
+        """修改发送者的群名片。
+
+        任何平台侧失败（无群号/无用户号、接口报错、返回 status=failed）都返回 False，
+        由调用方决定提示，绝不能「失败也报成功」或把异常抛到命令链上。
+        """
         client = event.bot
-        await client.api.call_action(
-            "set_group_card",
-            **{
-                "group_id": event.get_group_id(),
-                "user_id": event.get_sender_id(),
-                "card": card,
-            },
-        )
+        group_id = event.get_group_id()
+        user_id = event.get_sender_id()
+        if not group_id or not user_id:
+            return False
+
+        try:
+            ret = await client.api.call_action(
+                "set_group_card",
+                **{
+                    "group_id": group_id,
+                    "user_id": user_id,
+                    "card": card,
+                },
+            )
+        except Exception as exc:
+            print(f"[TRPGDice] 修改群名片失败: {exc}")
+            return False
+
+        # 部分 OneBot 实现不抛异常，而是返回 {"status": "failed", ...}
+        if isinstance(ret, dict) and str(ret.get("status", "")).lower() == "failed":
+            print(f"[TRPGDice] 修改群名片被平台拒绝: {ret}")
+            return False
         return True
 
     async def leave_group(

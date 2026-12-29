@@ -2,14 +2,14 @@
 日志管理 Mixin。
 
 提供跑团日志的创建、暂停、恢复、结束、导出、删除和统计功能。
-@filter.command_group 装饰器不会被 AstrBot 调度，实际路由见 handler/router.py。
+命令路由见 handler/router.py（本文件不挂任何命令装饰器）。
 """
 
 import asyncio
 import os
 import time
 
-from ..component.astrbot_compat import filter, AstrMessageEvent
+from ..component.astrbot_compat import AstrMessageEvent
 
 from ..component import illustration as illustration_mod
 from ..component import summary as summary_mod
@@ -18,25 +18,19 @@ from ..component.output import get_config, get_output
 
 class LogMixin:
 
-    @filter.command_group("log")
-    async def log(self, event: AstrMessageEvent):
-        pass
-
-    @log.command("new")
     async def cmd_log_new(self, event: AstrMessageEvent):
         group = event.message_obj.group_id
         parts = event.message_str.strip().split()
         name = parts[2] if len(parts) >= 3 else None
         ok, info = await self.logger_core.new_session(group, name)
-        yield event.plain_result(info)
+        yield event.plain_result(await self.say(event, info, "ooc"))
 
-    @log.command("end")
     async def cmd_log_end(self, event: AstrMessageEvent):
         group = event.message_obj.group_id
         ok, result = await self.logger_core.end_session(group)
 
         if not ok:
-            yield event.plain_result(result)
+            yield event.plain_result(await self.say(event, result, "ooc"))
             return
 
         name, sec = result
@@ -46,24 +40,29 @@ class LogMixin:
 
             ok, file_path = await self.logger_core.export_session(group, sec, name)
             if not ok:
-                yield event.plain_result(get_output("log.export_failed", error=file_path))
+                yield event.plain_result(
+                    await self.say(event, get_output("log.export_failed", error=file_path), "ooc")
+                )
                 return
 
             file_name = f"{group}_{name}.json"
             yield event.chain_result([File(file=file_path, name=file_name)])
             yield event.plain_result(
-                get_output("log.session_exported", session_name=name, file_name=file_name)
+                await self.say(
+                    event,
+                    get_output("log.session_exported", session_name=name, file_name=file_name),
+                    "ooc",
+                )
             )
         except Exception as e:
             yield event.plain_result(
-                get_output("log.send_file_failed", error=str(e))
+                await self.say(event, get_output("log.send_file_failed", error=str(e)), "ooc")
             )
 
-    @log.command("off")
     async def cmd_log_off(self, event: AstrMessageEvent):
         group = event.message_obj.group_id
         ok, info = await self.logger_core.pause_sessions(group)
-        yield event.plain_result(info)
+        yield event.plain_result(await self.say(event, info, "ooc"))
         if not ok:
             return
         # 暂停成功后生成本段小结；失败不影响暂停状态
@@ -92,13 +91,17 @@ class LogMixin:
             include_dice=get_config("log_summary.include_dice", False),
         )
         if not transcript.strip():
-            yield event.plain_result(get_output("log.summary.empty"))
+            yield event.plain_result(await self.say(event, get_output("log.summary.empty"), "ooc"))
             return
 
         provider = self._get_summary_provider(event)
         if provider is None:
             yield event.plain_result(
-                get_output("log.summary.failed", error="没有可用的对话模型 Provider")
+                await self.say(
+                    event,
+                    get_output("log.summary.failed", error="没有可用的对话模型 Provider"),
+                    "ooc",
+                )
             )
             return
 
@@ -110,7 +113,7 @@ class LogMixin:
 
         generating = get_output("log.summary.generating")
         if generating:
-            yield event.plain_result(generating)
+            yield event.plain_result(await self.say(event, generating, "ooc"))
 
         try:
             resp = await asyncio.wait_for(
@@ -128,7 +131,11 @@ class LogMixin:
             raw = getattr(resp, "completion_text", "") or ""
         except Exception as exc:
             yield event.plain_result(
-                get_output("log.summary.failed", error=str(exc)[:120] or "请求超时")
+                await self.say(
+                    event,
+                    get_output("log.summary.failed", error=str(exc)[:120] or "请求超时"),
+                    "ooc",
+                )
             )
             return
 
@@ -137,7 +144,7 @@ class LogMixin:
         )
         if not summary_text:
             yield event.plain_result(
-                get_output("log.summary.failed", error="模型没有返回有效总结")
+                await self.say(event, get_output("log.summary.failed", error="模型没有返回有效总结"), "ooc")
             )
             return
 
@@ -153,12 +160,17 @@ class LogMixin:
             get_output("log.summary.highlight_line"),
             get_output("log.summary.no_highlights"),
         )
+        # 小结与高光属于游戏内容：写入日志
         yield event.plain_result(
-            get_output(
-                "log.summary.result",
-                session_name=name,
-                summary=summary_text,
-                highlights=highlight_text,
+            await self.say(
+                event,
+                get_output(
+                    "log.summary.result",
+                    session_name=name,
+                    summary=summary_text,
+                    highlights=highlight_text,
+                ),
+                "game",
             )
         )
 
@@ -177,7 +189,6 @@ class LogMixin:
         except Exception:
             return None
 
-    @log.command("draw")
     async def cmd_log_draw(self, event: AstrMessageEvent):
         """把最近一段总结中的高光画成插图（默认手动触发）。
 
@@ -185,10 +196,14 @@ class LogMixin:
         """
         group = event.message_obj.group_id
         if not group:
-            yield event.plain_result(get_output("log.illustration.group_only"))
+            yield event.plain_result(
+                await self.say(event, get_output("log.illustration.group_only"), "ooc")
+            )
             return
         if not get_config("log_illustration.enabled", True):
-            yield event.plain_result(get_output("log.illustration.disabled"))
+            yield event.plain_result(
+                await self.say(event, get_output("log.illustration.disabled"), "ooc")
+            )
             return
 
         group_key = str(group)
@@ -200,14 +215,20 @@ class LogMixin:
         remaining = cooldown - (time.monotonic() - last_draw)
         if cooldown > 0 and remaining > 0:
             yield event.plain_result(
-                get_output("log.illustration.cooldown", seconds=int(remaining) + 1)
+                await self.say(
+                    event,
+                    get_output("log.illustration.cooldown", seconds=int(remaining) + 1),
+                    "ooc",
+                )
             )
             return
 
         name, sec = await self.logger_core.latest_session_with_summaries(group_key)
         summaries = (sec or {}).get("summaries") or []
         if not name or not summaries:
-            yield event.plain_result(get_output("log.illustration.no_session"))
+            yield event.plain_result(
+                await self.say(event, get_output("log.illustration.no_session"), "ooc")
+            )
             return
 
         latest = summaries[-1] or {}
@@ -223,12 +244,16 @@ class LogMixin:
 
         if selector in {"cover", "封面"}:
             if not summary_text:
-                yield event.plain_result(get_output("log.illustration.no_highlights"))
+                yield event.plain_result(
+                    await self.say(event, get_output("log.illustration.no_highlights"), "ooc")
+                )
                 return
             targets = [(0, summary_text, "cover")]
         elif selector in {"all", "全部"}:
             if not highlights:
-                yield event.plain_result(get_output("log.illustration.no_highlights"))
+                yield event.plain_result(
+                    await self.say(event, get_output("log.illustration.no_highlights"), "ooc")
+                )
                 return
             try:
                 limit = max(1, int(get_config("log_illustration.max_per_call", 3)))
@@ -240,7 +265,9 @@ class LogMixin:
             ]
         else:
             if not highlights:
-                yield event.plain_result(get_output("log.illustration.no_highlights"))
+                yield event.plain_result(
+                    await self.say(event, get_output("log.illustration.no_highlights"), "ooc")
+                )
                 return
             try:
                 index = int(selector)
@@ -248,7 +275,11 @@ class LogMixin:
                 index = 1
             if not 1 <= index <= len(highlights):
                 yield event.plain_result(
-                    get_output("log.illustration.index_invalid", count=len(highlights))
+                    await self.say(
+                        event,
+                        get_output("log.illustration.index_invalid", count=len(highlights)),
+                        "ooc",
+                    )
                 )
                 return
             targets = [(index, highlights[index - 1], "highlight")]
@@ -260,7 +291,11 @@ class LogMixin:
         draw_plugin, status = illustration_mod.find_draw_plugin(self.context, plugin_name)
         if draw_plugin is None or not status.get("chain_ready"):
             yield event.plain_result(
-                get_output("log.illustration.unavailable", reason=status.get("message", ""))
+                await self.say(
+                    event,
+                    get_output("log.illustration.unavailable", reason=status.get("message", "")),
+                    "ooc",
+                )
             )
             return
 
@@ -275,7 +310,9 @@ class LogMixin:
             timeout = 180
 
         if group_key in self._illustration_busy:
-            yield event.plain_result(get_output("log.illustration.busy"))
+            yield event.plain_result(
+                await self.say(event, get_output("log.illustration.busy"), "ooc")
+            )
             return
 
         stored = sec.get("illustrations") or []
@@ -301,10 +338,14 @@ class LogMixin:
                     image_path = str(existing["file"])
                 else:
                     yield event.plain_result(
-                        get_output(
-                            "log.illustration.generating",
-                            index=index if kind == "highlight" else "封面",
-                            total=len(targets),
+                        await self.say(
+                            event,
+                            get_output(
+                                "log.illustration.generating",
+                                index=index if kind == "highlight" else "封面",
+                                total=len(targets),
+                            ),
+                            "ooc",
                         )
                     )
                     prompt = illustration_mod.build_prompt(style_prompt, scene)
@@ -321,26 +362,38 @@ class LogMixin:
                         )
                     except asyncio.TimeoutError:
                         yield event.plain_result(
-                            get_output("log.illustration.failed", error="绘制超时")
+                            await self.say(event, get_output("log.illustration.failed", error="绘制超时"), "ooc")
                         )
                         return
                     except Exception as exc:
                         yield event.plain_result(
-                            get_output("log.illustration.failed", error=str(exc)[:120])
+                            await self.say(
+                                event,
+                                get_output("log.illustration.failed", error=str(exc)[:120]),
+                                "ooc",
+                            )
                         )
                         return
 
                     if not isinstance(result, dict) or not result.get("success"):
                         message = str((result or {}).get("message") or "绘图插件返回失败")
                         yield event.plain_result(
-                            get_output("log.illustration.failed", error=message[:120])
+                            await self.say(
+                                event,
+                                get_output("log.illustration.failed", error=message[:120]),
+                                "ooc",
+                            )
                         )
                         return
 
                     images = result.get("images") or []
                     if not images:
                         yield event.plain_result(
-                            get_output("log.illustration.failed", error="没有返回图片")
+                            await self.say(
+                                event,
+                                get_output("log.illustration.failed", error="没有返回图片"),
+                                "ooc",
+                            )
                         )
                         return
 
@@ -351,7 +404,11 @@ class LogMixin:
                         )
                     except Exception as exc:
                         yield event.plain_result(
-                            get_output("log.illustration.failed", error=str(exc)[:120])
+                            await self.say(
+                                event,
+                                get_output("log.illustration.failed", error=str(exc)[:120]),
+                                "ooc",
+                            )
                         )
                         return
 
@@ -380,6 +437,8 @@ class LogMixin:
                     if kind == "cover"
                     else get_output("log.illustration.result", index=index, text=scene)
                 )
+                # 配图说明属于游戏内容：写入日志
+                caption = await self.say(event, caption, "game")
                 try:
                     from astrbot.api.message_components import Image, Plain
 
@@ -388,35 +447,36 @@ class LogMixin:
                     )
                 except Exception as exc:
                     yield event.plain_result(
-                        get_output(
-                            "log.illustration.failed",
-                            error=f"发送图片失败: {str(exc)[:80]}",
+                        await self.say(
+                            event,
+                            get_output(
+                                "log.illustration.failed",
+                                error=f"发送图片失败: {str(exc)[:80]}",
+                            ),
+                            "ooc",
                         )
                     )
                     return
         finally:
             self._illustration_busy.discard(group_key)
 
-    @log.command("on")
     async def cmd_log_on(self, event: AstrMessageEvent):
         group = event.message_obj.group_id
         parts = event.message_str.strip().split()
         name = parts[2] if len(parts) >= 3 else None
         ok, info = await self.logger_core.resume_session(group, name)
-        yield event.plain_result(info)
+        yield event.plain_result(await self.say(event, info, "ooc"))
 
-    @log.command("list")
     async def cmd_log_list(self, event: AstrMessageEvent):
         group = event.message_obj.group_id
         lines = await self.logger_core.list_sessions(group)
-        yield event.plain_result("\n".join(lines))
+        yield event.plain_result(await self.say(event, "\n".join(lines), "ooc"))
 
-    @log.command("del")
     async def cmd_log_del(self, event: AstrMessageEvent):
         group = event.message_obj.group_id
         parts = event.message_str.strip().split()
         if len(parts) < 3:
-            yield event.plain_result(get_output("log.delete_error"))
+            yield event.plain_result(await self.say(event, get_output("log.delete_error"), "ooc"))
             return
         name = parts[2]
         ok, info = await self.logger_core.delete_session(group, name)
@@ -425,9 +485,8 @@ class LogMixin:
                 illustration_mod.clear_illustrations(group, name)
             except Exception:
                 pass
-        yield event.plain_result(info)
+        yield event.plain_result(await self.say(event, info, "ooc"))
 
-    @log.command("get")
     async def cmd_log_get(self, event: AstrMessageEvent):
         group = event.message_obj.group_id
         parts = event.message_str.strip().split()
@@ -435,7 +494,7 @@ class LogMixin:
         grp = await self.logger_core.load_group(group)
         if name not in grp:
             yield event.plain_result(
-                get_output("log.session_not_found", session_name=name)
+                await self.say(event, get_output("log.session_not_found", session_name=name), "ooc")
             )
             return
         sec = grp[name]
@@ -446,15 +505,18 @@ class LogMixin:
                 file_name = f"{group}_{name}.json"
                 yield event.chain_result([File(file=file_path, name=file_name)])
             except Exception as e:
-                yield event.plain_result(get_output("log.send_file_failed", error=str(e)))
+                yield event.plain_result(
+                    await self.say(event, get_output("log.send_file_failed", error=str(e)), "ooc")
+                )
         else:
-            yield event.plain_result(get_output("log.export_failed", error=file_path))
+            yield event.plain_result(
+                await self.say(event, get_output("log.export_failed", error=file_path), "ooc")
+            )
 
-    @log.command("stat")
     async def cmd_log_stat(self, event: AstrMessageEvent):
         group = event.message_obj.group_id
         parts = event.message_str.strip().split()
         name = parts[2] if len(parts) >= 3 else None
         all_flag = len(parts) >= 4 and parts[3] == "--all"
         lines = await self.logger_core.stat_sessions(group, name, all_flag)
-        yield event.plain_result("\n".join(lines))
+        yield event.plain_result(await self.say(event, "\n".join(lines), "ooc"))

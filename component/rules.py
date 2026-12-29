@@ -1,10 +1,11 @@
-import os
-import sqlite3
 from typing import List
 
 from .output import get_output, get_config
 
-PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
+try:  # 插件包内导入
+    from ..core import storage
+except ImportError:  # 单测把插件目录当作顶层路径时
+    from core import storage  # type: ignore
 
 # 从配置获取COC规则配置，确保类型正确
 def _get_great_sf_rule_default() -> int:
@@ -39,19 +40,10 @@ GREAT_SF_RULE_STR = _get_great_sf_rule_str()
 #  -- 4: loose rule.                                                        #
 #        1~min(5, skill level) => great success, 96~100 => great failure    #
 # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # #
+
 def coc_rule_init():
-    '''
-    Create table of cocrule.db
-    Args:
-        None.
-    Returns:
-        None.
-    '''
-    ruledb = sqlite3.connect(f"{PLUGIN_DIR}/../data/cocrule.db")
-    csr = ruledb.cursor()
-    csr.execute('CREATE TABLE IF NOT EXISTS GroupRule(GroupID VARCHAR(15) PRIMARY KEY, Rule INTEGER);')
-    ruledb.commit()
-    ruledb.close()
+    """兼容保留：建表由统一存储层（core.storage）负责，这里什么都不做。"""
+    return None
 
 def great_success_range(skill_level:int, rule:int)->list:
     '''
@@ -59,13 +51,13 @@ def great_success_range(skill_level:int, rule:int)->list:
     Args:
         skill_level(int): Skill level of ra check.
     Returns:
-        list: The range of great success (if first member is pos), or error info (if neg). 
+        list: The range of great success (if first member is pos), or error info (if neg).
     '''
 
     def min(a:int, b:int)->int: return a if a < b else b
 
     res = []
-        
+
     # get result
     if   rule == 1 or rule == 2:
         res = range(1, 1+1)
@@ -75,7 +67,7 @@ def great_success_range(skill_level:int, rule:int)->list:
         res = range(1, min(5, skill_level)+1)
     else:
         res = [-2, "InvalidRuleNum"]
-    
+
     return res
 
 def great_failure_range(skill_level:int, rule:int)->list:
@@ -84,11 +76,11 @@ def great_failure_range(skill_level:int, rule:int)->list:
     Args:
         skill_level(int): Skill level of ra check.
     Returns:
-        list: The range of great failure (if first member is pos), or error info (if neg). 
+        list: The range of great failure (if first member is pos), or error info (if neg).
     '''
 
     res = []
-        
+
     # get result
     if   rule == 1:
         res = range(100, 100+1)
@@ -98,77 +90,49 @@ def great_failure_range(skill_level:int, rule:int)->list:
         res = range(96, 100+1)
     else:
         res = [-2, "InvalidRuleNum"]
-    
+
     return res
 
 def set_great_sf_rule(rule:int, group:str)->int:
     '''
     Change rule # in given group.
     Args:
-        group(str): QQ group id.
         rule(int): rule id.
+        group(str): 群号 / 会话键。
     Returns:
-        int: 1 for succeed, neg number for error. 
+        int: 1 for succeed, neg number for error.
     '''
-    coc_rule_init()
-
-    # db connection
-    ruledb = sqlite3.connect(f"{PLUGIN_DIR}/../data/cocrule.db")
-    csr = ruledb.cursor()
-
     if rule < 1 or rule > 4:
         rule = GREAT_SF_RULE_DEFAULT
-    
-    # search for existence
-    csr.execute("SELECT * FROM GroupRule WHERE GroupID = ?", (group,))
 
-    res = csr.fetchone()
-    if res is None:
-        # create new record
-        csr.execute("INSERT INTO GroupRule VALUES (?, ?)", (group, rule))
-    else:
-        # modify rule
-        csr.execute("UPDATE GroupRule SET Rule = ? WHERE GroupID = ?", (rule, group))
-    ruledb.commit()
-    ruledb.close()
-    return 1    # Exec Succeed
+    return 1 if storage.set_rule(group, rule) else -1
 
 def get_great_sf_rule(group:str)->int:
     '''
     Ask rule # in given group.
     Args:
-        group(str): QQ group id.
+        group(str): 群号 / 会话键。
     Returns:
-        int: rule id, -1 for group not exist.
+        int: rule id；无记录或读取失败时返回默认规则。
     '''
-    coc_rule_init()
-
-    # db connection
-    ruledb = sqlite3.connect(f"{PLUGIN_DIR}/../data/cocrule.db")
-    csr = ruledb.cursor()
-    
-    # search for existence
-    try:
-        csr.execute("SELECT Rule FROM GroupRule WHERE GroupID = ?", (group,))
-    except Exception:
-        ruledb.close()
-        return -1   # Selecting Failed
-
-    row = csr.fetchone()
-    ruledb.close()
-    if row is None:
+    value = storage.get_rule(group, None)
+    if value is None:
         return GREAT_SF_RULE_DEFAULT
-    return int(row[0])
+    try:
+        rule = int(value)
+    except (TypeError, ValueError):
+        return GREAT_SF_RULE_DEFAULT
+    return rule if 1 <= rule <= 4 else GREAT_SF_RULE_DEFAULT
 
 
 def modify_coc_great_sf_rule_command(group_id, command: str = " "):
     """
     Check or Modify current great success/failure rule.
     """
-    coc_rule_init()
-
     # check command
     rule_set = 0
+    if not command:
+        command = " "
     if command[0] == "1":
         rule_set = 1
     elif command[0] == "2":
@@ -184,7 +148,7 @@ def modify_coc_great_sf_rule_command(group_id, command: str = " "):
 
     # set rule
     if rule_set > 0:
-        sgsfr_res = set_great_sf_rule(rule_set, str(group_id))
+        set_great_sf_rule(rule_set, str(group_id))
         return get_output("coc_roll.set_rule", rule=GREAT_SF_RULE_STR[rule_set])
     # plain help
     else:

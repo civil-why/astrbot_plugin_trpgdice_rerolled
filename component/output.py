@@ -2,14 +2,19 @@ from astrbot.api import AstrBotConfig
 import json
 import os
 
+try:  # 插件包内导入
+    from ..core import storage
+except ImportError:  # 单测把插件目录当作顶层路径时
+    from core import storage  # type: ignore
+
 # 全局配置对象
 _config: AstrBotConfig = None
 _schema = None  # 缓存的 Schema
 _config_initialized = False
 
 # 插件本地覆盖存储（LLM 工具函数或用户可写入）
-# 文件路径：data/plugin_overrides.json（相对于插件根目录）
-_OVERRIDES_PATH = os.path.join(os.path.dirname(__file__), "..", "data", "plugin_overrides.json")
+# v3 起存放在统一存储层 kv_config，键 plugin_overrides（结构与 v2 的 JSON 文件一致）
+_OVERRIDES_KEY = "plugin_overrides"
 _overrides: dict = {}  # {"output": {"key.path": "template"}, "config": {"key.path": value}}
 _overrides_loaded = False
 
@@ -43,21 +48,15 @@ def _get_defined_output_template(key: str):
     return _resolve_path_value(schema.get("output", {}), key.split("."))
 
 
-def has_output_template(key: str) -> bool:
-    """判断给定输出模板 key 是否已在配置或 Schema 中定义。"""
-    return isinstance(_get_defined_output_template(key), str)
-
-
 def _load_overrides() -> dict:
-    """加载本地覆盖文件，若不存在则返回空字典。"""
+    """从统一存储层加载覆盖数据，结构与 v2 的 plugin_overrides.json 保持一致。"""
     global _overrides, _overrides_loaded
     if _overrides_loaded:
         return _overrides
     _overrides_loaded = True
     try:
-        if os.path.exists(_OVERRIDES_PATH):
-            with open(_OVERRIDES_PATH, "r", encoding="utf-8") as f:
-                _overrides = json.load(f)
+        raw = storage.kv_get(_OVERRIDES_KEY, None)
+        _overrides = raw if isinstance(raw, dict) else {}
     except Exception:
         _overrides = {}
     _overrides.setdefault("output", {})
@@ -66,13 +65,9 @@ def _load_overrides() -> dict:
 
 
 def _save_overrides():
-    """将覆盖数据持久化到文件。"""
-    try:
-        os.makedirs(os.path.dirname(_OVERRIDES_PATH), exist_ok=True)
-        with open(_OVERRIDES_PATH, "w", encoding="utf-8") as f:
-            json.dump(_overrides, f, ensure_ascii=False, indent=2)
-    except Exception as e:
-        print(f"警告: 无法保存覆盖配置: {e}")
+    """将覆盖数据持久化到统一存储层。"""
+    if not storage.kv_set(_OVERRIDES_KEY, _overrides):
+        print("警告: 无法保存覆盖配置")
 
 
 def set_output_override(key: str, value: str):
@@ -100,11 +95,6 @@ def set_config_override(key: str, value) -> tuple:
     _save_overrides()
     return True, f"配置项 [{key}] 已更新为 {value}。"
 
-
-def get_override_list() -> dict:
-    """返回当前所有覆盖项，供 LLM 工具函数查阅。"""
-    _load_overrides()
-    return dict(_overrides)
 
 def _load_schema():
     """
@@ -303,15 +293,6 @@ def get_config(key: str, default=None):
         return config["default"]
 
     return config
-
-def get_config_int(key: str, default: int = 0) -> int:
-    """获取整数类型的配置值，确保返回 int，无法转换时返回 default。"""
-    v = get_config(key, default)
-    try:
-        return int(v)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
-
 
 def verify_config_initialization():
     """
