@@ -1,0 +1,11 @@
+# D&D 5e 系统占位（OPTIMIZATION_AND_ESTIMATE.md E4：只做 coc7 模板化，dnd5e 留占位）
+#
+# placeholder: true 的系统不会被 .sys use 切换（会明确提示"尚未模板化"），
+# .dnd 生成角色仍然走现有硬编码实现，不受本文件影响。
+name: dnd5e
+display: "D&D 5e"
+placeholder: true
+description: "占位：尚未模板化，检定仍按 COC 规则运行；.dnd 生成角色不受影响。"
+
+check:
+  dice: 1d20

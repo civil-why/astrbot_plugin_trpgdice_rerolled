@@ -18,8 +18,10 @@ from ..component.platform_adapter import get_adapter
 
 try:  # 插件包内导入
     from ..core import args as args_mod
+    from ..core import permission
 except ImportError:  # 单测把插件目录当作顶层路径时
     from core import args as args_mod  # type: ignore
+    from core import permission  # type: ignore
 
 # 撤回事件的 notice_type
 NOTICE_GROUP_RECALL = "group_recall"
@@ -33,6 +35,8 @@ PLUGIN_COMMANDS = {
     "sc", "ti", "li", "ri", "init", "ed",
     "coc", "dnd", "dicehelp", "help", "fireball", "jrrp", "setcoc",
     "bot", "dismiss", "st", "sn", "pc", "log",
+    # P2：规则体系 / 扩展 / 数据包 / 牌堆 / 权限
+    "sys", "ext", "pack", "draw", "black", "master",
 }
 
 # 掷骰「表达式 / 备注」切分见 core/args.py 的 split_roll_expr()（纯逻辑，可单测）
@@ -127,6 +131,18 @@ class RouterMixin:
     async def identify_command(self, event: AstrMessageEvent):
         message = event.message_obj.message_str or ""
 
+        # ------------------- 黑名单（最前端）-------------------
+        # 命中黑名单的用户 / 群直接丢弃事件：不记录日志、不回复、不拦截给其它插件。
+        # 骰主（AstrBot 管理员）不受黑名单影响，避免把自己锁死。
+        try:
+            if permission.is_blocked(
+                event.get_sender_id(), event.get_group_id()
+            ) and not permission.is_master(event):
+                return
+        except Exception:
+            pass
+        # ----------------------------------------------------
+
         # 先解析命令词，再决定是否记录日志：
         # 插件被 .bot off 关闭后不再产生任何后台行为（包括日志落盘）。
         raw_message = message
@@ -157,10 +173,12 @@ class RouterMixin:
                 expr_raw = message_after_prefix[m_space.end():].strip()
 
         # ------------------- 总开关（按群独立）-------------------
-        # 关闭时只放行 .bot（查看状态 / 重新开启）与 .dismiss（退群），
-        # 本群的其余指令与日志记录全部跳过，其它群聊不受影响。
+        # 关闭时只放行 .bot（查看状态 / 重新开启）、.dismiss（退群）与骰主管理命令
+        # （.black / .master，避免骰主把自己锁死），本群的其余指令与日志记录全部跳过。
         # 这里直接 return 而不拦截事件，AstrBot 本体、LLM 对话与其他插件不受影响。
-        if cmd not in ("bot", "dismiss") and not bot_switch.is_enabled(bot_switch.session_key(event)):
+        if cmd not in ("bot", "dismiss", "black", "master") and not bot_switch.is_enabled(
+            bot_switch.session_key(event)
+        ):
             return
         # ----------------------------------------------
 
@@ -419,6 +437,26 @@ class RouterMixin:
                 yield result
         elif cmd == "setcoc":
             async for result in self.setcoc_cmd(event, expr_raw if expr_raw else " "):
+                yield result
+
+        # --- P2：游戏系统 / 扩展模块 / 数据包 / 牌堆 / 权限 ---
+        elif cmd == "sys":
+            async for result in self.sys_command(event, expr_raw):
+                yield result
+        elif cmd == "ext":
+            async for result in self.ext_command(event, expr_raw):
+                yield result
+        elif cmd == "pack":
+            async for result in self.pack_command(event, expr_raw):
+                yield result
+        elif cmd == "draw":
+            async for result in self.draw_command(event, expr_raw):
+                yield result
+        elif cmd == "black":
+            async for result in self.black_command(event, expr_raw):
+                yield result
+        elif cmd == "master":
+            async for result in self.master_command(event):
                 yield result
 
         # --- 插件介绍 / 总开关 ---

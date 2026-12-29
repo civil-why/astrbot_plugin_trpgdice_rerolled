@@ -83,8 +83,44 @@ TOPICS: Dict[str, str] = {
         "【骰娘开关】\n"
         "`.bot` 查看骰娘简介\n"
         "`.bot on` / `.bot off` 按群独立开关（群内所有人可用）\n"
+        "`.bot off all` / `.bot on all` 全局开关（仅骰主）\n"
         "`.dismiss` 让骰娘退出本群\n"
         "群内也可以直接 `@骰娘 .r 1d100` 免前缀触发命令。"
+    ),
+    "sys": (
+        "【游戏系统】\n"
+        "`.sys` 查看本群当前系统\n"
+        "`.sys list` 列出可用系统\n"
+        "`.sys use <名称>` 切换本群系统（占位系统不可切换）\n"
+        "大成功/大失败规则仍用 `.setcoc 1~4` 设置。"
+    ),
+    "ext": (
+        "【扩展模块】\n"
+        "`.ext` / `.ext list` 列出内置模块与本群开关\n"
+        "`.ext on <模块>` / `.ext off <模块>` 按群启停（群内人人可用）\n"
+        "目前内置模块：deck（牌堆）。"
+    ),
+    "draw": (
+        "【牌堆】\n"
+        "`.draw list` 列出牌堆与本群剩余张数\n"
+        "`.draw <牌堆名> [数量]` 不重复抽牌（1~5 张）\n"
+        "`.draw reset <牌堆名|all>` 洗回已抽的牌\n"
+        "牌堆内容只读：改 data/decks/*.yaml 后用 `.pack reload` 生效。\n"
+        "本群没启用时先 `.ext on deck`。"
+    ),
+    "pack": (
+        "【数据包】\n"
+        "`.pack list` 列出 data/packs 下的数据包\n"
+        "`.pack reload` 重新扫描 data 目录（系统模板 / 牌堆 / 同义词表）\n"
+        "数据包结构：data/packs/<包名>/pack.yaml + systems/ + decks/"
+    ),
+    "perm": (
+        "【权限】\n"
+        "骰主 = AstrBot 管理员（可在配置 permission.masters 追加 ID）。\n"
+        "`.master` 查看骰主说明与自己的身份\n"
+        "`.black list` / `.black add <user|group> <ID>` / `.black del <user|group> <ID>` 黑名单（骰主）\n"
+        "`.bot off all` / `.bot on all` 全局关闭 / 开启（骰主）\n"
+        "本群开关 `.bot on/off` 与 `.ext on/off` 仍是群内人人可用。"
     ),
     "misc": (
         "【其它】\n"
@@ -117,6 +153,15 @@ _ALIASES = {
     "dnd": "misc",
     "fireball": "misc",
     "jrrp": "misc",
+    "system": "sys",
+    "exts": "ext",
+    "module": "ext",
+    "deck": "draw",
+    "packs": "pack",
+    "reload": "pack",
+    "permission": "perm",
+    "black": "perm",
+    "master": "perm",
 }
 
 INDEX = (
@@ -129,6 +174,11 @@ INDEX = (
     "· init 先攻\n"
     "· log  跑团日志与配图\n"
     "· bot  骰娘开关与退群\n"
+    "· sys  游戏系统切换\n"
+    "· ext  扩展模块开关\n"
+    "· draw 牌堆\n"
+    "· pack 数据包\n"
+    "· perm 权限与黑名单\n"
     "· misc 其它命令\n"
     "完整帮助：.dicehelp"
 )

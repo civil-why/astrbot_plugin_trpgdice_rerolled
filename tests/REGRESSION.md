@@ -1,14 +1,18 @@
-# v3 回归清单（P0+P1 核心）
+# v3 回归清单（P0+P1 核心 + P2 规则体系）
 
 > 验收方式：**单测 + 手工回归清单**。
 >
 > 单测已在开发机跑过一遍：`python -m unittest discover -s tests -p "test_*.py"`
-> → **133 通过 / 0 失败 / 8 跳过**（跳过的 8 条是引擎求值用例，需要 `pip install d20`；
-> 涉及 `component.*` 的用例在没装 astrbot 的环境里会自动跳过，用 `PYTHONPATH` 指向
-> 一个只含 `astrbot/api.py` 的桩目录即可跑）。**实机（QQ 群）回归仍需你手动过一遍。**
+> → **200 通过 / 0 失败 / 55 跳过**。跳过的三类：
+> ① 引擎求值用例（需要 `pip install d20`）；
+> ② 涉及 `component.*` 的用例（需要 astrbot，可用 `PYTHONPATH` 指向只含 `astrbot/api.py` 的桩目录）；
+> ③ P2 的数据包 / 系统 / 牌堆用例（需要 pyyaml；开发机没有 pyyaml，用
+> `PYTHONPATH=tests/_stubs` 顶一个极简 YAML 解析器后 **42 条全绿**）。
+> **实机（QQ 群）回归仍需你手动过一遍。**
 >
 > 范围：P0（统一存储 / 解析工具 / 死代码清理 / 同义词外置）+ P1（表达式引擎 v2 / 先攻持久化 /
-> 群内绑卡 / OOC 括号规则 / 增补包）。命令面保持 100% 向后兼容（C5）。
+> 群内绑卡 / OOC 括号规则 / 增补包）+ P2（系统模板 / `.sys` / `.ext` / L1 数据包 / 牌堆 / 权限体系）。
+> 命令面保持 100% 向后兼容（C5）。
 
 ---
 
@@ -37,6 +41,12 @@ python -m unittest discover -s tests -p "test_*.py" -v
 - `tests/test_engine.py` 预处理纯逻辑 + 引擎求值（未装 d20 时整组跳过）
 - `tests/test_speak.py` OOC 括号规则（game / ooc 两条路径）
 - `tests/test_group_card.py` `.sn` 群名片生成（长度压缩 / 脏数据 / max_hp 回落）
+- `tests/test_packs.py` L1 数据包清单校验与扫描（含坏包整包跳过）
+- `tests/test_systems.py` 系统模板；**重点**：`data/systems/coc7.yaml` 求出的范围与
+  `component/rules.py` 硬编码逐条一致（C5 底线）
+- `tests/test_decks.py` 牌堆解析、不重复抽取、按群隔离、已抽索引落盘
+- `tests/test_extensions.py` 内置模块注册表与按群开关（含 `ExtBase` 自注册）
+- `tests/test_permission.py` 骰主判定（AstrBot 管理员 + 追加 ID）与黑名单 CRUD
 
 ---
 
@@ -197,3 +207,67 @@ python -m unittest discover -s tests -p "test_*.py" -v
   `data/cmd_config.json`、`data/cocrule.txt`、`data/t2i_templates/`、`V20_char_sheet/setup.sql`、`.omo/`。
 - 同义词表把 `max_hp` 与 `hp`/`体力` 归为同组（v2 遗留）：`.st hp-2` 会同步写卡里已存在的 `max_hp`，
   可能出现「当前 HP 与上限一起变」。`.sn` 已改为只读同名 `max_hp` 规避，但写入侧未改。
+
+---
+
+## 6. P2 规则体系回归（新增）
+
+### 6.1 `.sys` 游戏系统
+| 命令 | 期望 |
+| --- | --- |
+| `.sys` | 显示本群当前系统（默认 coc7） |
+| `.sys list` | 列出 coc7（可用）与 dnd5e（标注「占位，不可切换」） |
+| `.sys use coc7` | 已是当前系统时提示无需切换 |
+| `.sys use dnd5e` | 明确拒绝并说明「尚未模板化」，**不改变任何行为** |
+| `.sys use ghost` | 提示没有这个系统并列出可用项 |
+| **C5 重点** | `.setcoc 1~4` 后 `.ra/.rab/.rap` 的大成功/大失败判定与 v2 逐条一致（单测已用模板 vs 硬编码逐条比对） |
+
+### 6.2 `.ext` 扩展模块
+| 命令 | 期望 |
+| --- | --- |
+| `.ext` / `.ext list` | 列出内置模块与本群状态（deck 默认启用） |
+| `.ext off deck` → `.draw list` | 提示「本群未启用牌堆模块，用 .ext on deck 开启」 |
+| `.ext on deck` | 恢复抽牌；状态按群隔离、重启保留 |
+| `.ext on ghost` | 提示没有这个模块 |
+| 权限 | `.ext on/off` **群内人人可用**（与 `.bot on/off` 一致） |
+
+### 6.3 `.pack` 数据包
+| 命令 | 期望 |
+| --- | --- |
+| `.pack` / `.pack list` | 无包时提示目录结构；有包时列出 name/version/author/provides/warnings |
+| `.pack reload` | 重新扫描 data 目录并报告系统 / 牌堆 / 数据包数量与错误 |
+| 坏包 | `pack.yaml` 缺失或无法解析 → 整包跳过、文件不加载、`.pack list` 标 `[未加载]` |
+| 依赖缺失 | 只记 warning，包内容照常加载 |
+
+### 6.4 `.draw` 牌堆（简版只读）
+| 命令 | 期望 |
+| --- | --- |
+| `.draw` | 用法提示 |
+| `.draw list` | 列出牌堆与本群剩余张数（示例牌堆 `example` 5 张） |
+| `.draw example` | 抽 1 张，输出剩余张数；**已抽的不会重复** |
+| `.draw example 3` | 抽 3 张（1~5 张），条数不足时提示 |
+| 抽完后再抽 | 提示已抽完 + `.draw reset` 用法 |
+| `.draw reset example` / `.draw reset all` | 洗回；状态按群隔离、重启不重置 |
+| `.draw ghost` / `.draw example 9` | 明确报错，不崩 |
+| 只读 | 命令不能新建 / 增删条目；改 `data/decks/*.yaml` 后 `.pack reload` 生效 |
+
+### 6.5 权限体系
+| 场景 | 期望 |
+| --- | --- |
+| 默认状态 | 黑名单为空、`permission.masters` 为空、`dismiss.allow_members=true` → **行为与 v2 完全一致** |
+| `.master` | 任何人可看；显示自己是不是骰主（骰主 = AstrBot 管理员） |
+| `.black list` | 骰主可看；非骰主提示「只有骰主可以用」 |
+| `.black add user <ID>` / `.black add group <ID>` | 骰主可加；重复加提示已存在 |
+| `.black del user <ID>` | 骰主可删；不存在提示 |
+| 黑名单命中 | 该用户 / 群的所有指令被**直接丢弃**（不回复、不写日志）；骰主不受影响 |
+| `.bot off all` | 仅骰主；所有群 / 私聊不再响应 |
+| 全局关闭后 `.bot on` | 提示「已被骰主全局关闭」，本群开关无法启用 |
+| `.bot on all` | 仅骰主；恢复各群各自的开关状态 |
+| `.dismiss` | 默认人人可用；`dismiss.allow_members=false` 后仅骰主 |
+| **C5 重点** | `.bot on` / `.bot off`（本群开关）仍然群内人人可用，不受权限限制 |
+
+### 6.6 P2 已知取舍（不是漏项）
+- **薄模板化**：模板只承载规则范围与元信息，判定分级逻辑仍在代码；模板写错自动回落硬编码。
+- **dnd5e 是占位**：`.sys use dnd5e` 会被拒绝；`.dnd` 生成角色仍走现有硬编码实现。
+- **牌堆简版**：不做权重 / 多抽模式 / 海豹牌组格式兼容（按拍板）。
+- **P2 管理指令文案内联**，没有进 output 模板体系（避免模板键缺失导致空串）。

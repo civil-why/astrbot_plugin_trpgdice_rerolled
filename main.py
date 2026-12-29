@@ -28,9 +28,12 @@ from .component.rules import modify_coc_great_sf_rule_command
 from .component.log import JSONLoggerCore
 
 try:  # 插件包内导入
-    from .core import speak, storage
+    from .core import speak, storage, permission
 except ImportError:  # 单测把插件目录当作顶层路径时
-    from core import speak, storage  # type: ignore
+    from core import speak, storage, permission  # type: ignore
+
+# 导入即完成内置玩法模块（deck 等）的自注册，供 .ext list / on / off 使用
+from . import extensions as builtin_extensions  # noqa: F401
 
 from .handler import (
     DiceMixin,
@@ -41,6 +44,9 @@ from .handler import (
     InitiativeMixin,
     LogMixin,
     LLMToolsMixin,
+    SystemMixin,
+    DeckMixin,
+    PermissionMixin,
     RouterMixin,
 )
 
@@ -64,6 +70,9 @@ class DicePlugin(
     InitiativeMixin,
     LogMixin,
     LLMToolsMixin,
+    SystemMixin,
+    DeckMixin,
+    PermissionMixin,
     RouterMixin,
     Star,
 ):
@@ -82,6 +91,12 @@ class DicePlugin(
                 print(f"[TRPGDice][storage] {note}")
         except Exception as exc:
             print(f"[TRPGDice][storage] 初始化异常: {exc}")
+
+        # 权限：骰主 = AstrBot 管理员，另可配置 permission.masters 追加
+        try:
+            permission.set_extra_masters(get_config("permission.masters", []))
+        except Exception:
+            pass
 
         super().__init__(context)
 
@@ -315,7 +330,16 @@ class DicePlugin(
             "`/log stat <日志名>` - 获取日志会话统计信息\n"
             "`/log draw [序号|cover|all]` - 用万象画卷把高光画成插图\n\n"
 
-            "分主题帮助：`/help` 查看目录，`/help r|st|pc|coc|san|init|log|bot|misc`"
+            "规则体系 / 扩展 / 牌堆 / 权限\n"
+            "`/sys` `/sys list` `/sys use coc7` - 查看 / 列出 / 切换本群游戏系统\n"
+            "`/ext` `/ext on deck` `/ext off deck` - 扩展模块开关（群内人人可用）\n"
+            "`/draw list` `/draw 牌堆名 [数量]` `/draw reset 牌堆名|all` - 牌堆抽牌\n"
+            "`/pack list` `/pack reload` - 数据包列表 / 重新扫描 data 目录\n"
+            "`/master` - 查看骰主说明；`/black list|add|del` - 黑名单（仅骰主）\n"
+            "`/bot off all` `/bot on all` - 全局关闭 / 开启（仅骰主）\n\n"
+
+            "分主题帮助：`/help` 查看目录，"
+            "`/help r|st|pc|coc|san|init|log|bot|sys|ext|draw|pack|perm|misc`"
         )
 
         yield event.plain_result(await self.say(event, help_text, "ooc"))

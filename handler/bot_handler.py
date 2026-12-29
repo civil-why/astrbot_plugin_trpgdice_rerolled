@@ -93,12 +93,23 @@ class BotMixin:
         parts = (sub_cmd or "").strip().split()
         sub = parts[0].lower() if parts else ""
 
+        # .bot off all / .bot on all：全局开关，仅骰主（AstrBot 管理员）可用
+        is_global = len(parts) > 1 and parts[1].lower() == "all"
+
         if sub in _ON_ALIASES:
+            if is_global:
+                async for result in self.bot_global_switch(event, True):
+                    yield result
+                return
             async for result in self._bot_switch_on(event):
                 yield result
             return
 
         if sub in _OFF_ALIASES:
+            if is_global:
+                async for result in self.bot_global_switch(event, False):
+                    yield result
+                return
             async for result in self._bot_switch_off(event):
                 yield result
             return
@@ -111,6 +122,17 @@ class BotMixin:
 
     async def _bot_switch_on(self, event):
         key = bot_switch.session_key(event)
+
+        if bot_switch.is_globally_disabled():
+            yield event.plain_result(
+                await self.say(
+                    event,
+                    "[提示] 骰娘已被骰主全局关闭（.bot off all），本群开关无法启用；"
+                    "需要骰主执行 .bot on all 恢复。",
+                    "ooc",
+                )
+            )
+            return
 
         if bot_switch.is_enabled(key):
             yield event.plain_result(

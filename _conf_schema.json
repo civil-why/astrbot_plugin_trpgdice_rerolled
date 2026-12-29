@@ -1415,6 +1415,33 @@
       }
     }
   },
+  "permission": {
+    "description": "权限体系",
+    "type": "object",
+    "hint": "骰主 = AstrBot 管理员（admins_id）。.bot on/off、.ext on/off 仍是群内人人可用；只有 .bot off all / .bot on all / .black 需要骰主",
+    "items": {
+      "masters": {
+        "description": "额外骰主用户 ID",
+        "type": "list",
+        "items": { "type": "string" },
+        "hint": "除 AstrBot 管理员外，额外拥有骰主权限的用户 ID",
+        "default": []
+      }
+    }
+  },
+  "dismiss": {
+    "description": "退群权限",
+    "type": "object",
+    "hint": ".dismiss 默认保持 v2 行为：群内人人可用",
+    "items": {
+      "allow_members": {
+        "description": "允许普通群成员使用 .dismiss",
+        "type": "bool",
+        "hint": "关闭后只有骰主能让骰娘退群",
+        "default": true
+      }
+    }
+  },
   "db_build": {
     "description": "DB/Build计算表",
     "type": "object",

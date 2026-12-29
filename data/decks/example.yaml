@@ -1,0 +1,13 @@
+# 牌堆示例（简版只读：命令不能增删条目，改文件后 .pack reload 生效）
+#
+# 支持三种写法，任选其一：
+#   items: [...]   /   cards: [...]   /   直接把 YAML 写成顶层列表
+name: example
+display: "示例牌堆"
+description: "格式示例，抽完需要 .draw reset example 洗回"
+items:
+  - 示例条目 A：这是一条普通的牌面文本
+  - 示例条目 B：每行一条，空行会被忽略
+  - 示例条目 C：已抽过的条目不会重复抽到
+  - 示例条目 D：抽完后用 .draw reset 洗回
+  - 示例条目 E：牌堆内容只读，改文件后 .pack reload 生效

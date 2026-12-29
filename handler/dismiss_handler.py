@@ -10,8 +10,13 @@
 
 from __future__ import annotations
 
-from ..component.output import get_output
+from ..component.output import get_config, get_output
 from ..component.platform_adapter import get_adapter
+
+try:  # 插件包内导入
+    from ..core import permission
+except ImportError:  # 单测把插件目录当作顶层路径时
+    from core import permission  # type: ignore
 
 
 class DismissMixin:
@@ -21,6 +26,13 @@ class DismissMixin:
         group_id = str(event.get_group_id() or "").strip()
         if not group_id:
             yield event.plain_result(await self.say(event, get_output("bot.dismiss_private"), "ooc"))
+            return
+
+        # 权限：默认人人可退群（dismiss.allow_members=true，保持 v2 行为），骰主可关
+        if not bool(get_config("dismiss.allow_members", True)) and not permission.is_master(event):
+            yield event.plain_result(
+                await self.say(event, "[错误] 只有骰主可以让我退群（dismiss.allow_members=false）。", "ooc")
+            )
             return
 
         adapter = get_adapter(event)

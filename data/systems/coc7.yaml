@@ -1,0 +1,52 @@
+# COC 7 版系统模板（薄模板化：只承载规则范围与元信息，判定分级逻辑仍在代码里）
+#
+# 规则编号与 .setcoc 1~4 一一对应；范围写法见 core/systems.py 顶部说明。
+# 改完本文件后执行 .pack reload（或重启）生效；模板缺失/写错时自动回落硬编码，行为与 v2 一致。
+name: coc7
+display: "COC 7版"
+description: "克苏鲁的呼唤 第七版（默认系统）"
+default_rule: 2
+
+rules:
+  1:
+    name: 严格规则
+    great_success: {fixed: [1, 1]}
+    great_failure: {fixed: [100, 100]}
+  2:
+    name: COC7版规则
+    great_success: {fixed: [1, 1]}
+    great_failure:
+      by_skill: {below: [96, 100], from: [100, 100]}
+      threshold: 50
+  3:
+    name: 阶段性规则
+    great_success:
+      by_skill: {below: [1, 1], from: [1, 5]}
+      threshold: 50
+    great_failure:
+      by_skill: {below: [96, 100], from: [100, 100]}
+      threshold: 50
+  4:
+    name: 宽松规则
+    great_success: {clamp: {base: 5, with_skill: true}}
+    great_failure: {fixed: [96, 100]}
+
+# 以下为预留元信息（薄模板化阶段代码尚未读取，供后续扩展与人工查阅）
+attributes:
+  力量: {roll: "3d6*5"}
+  体质: {roll: "3d6*5"}
+  敏捷: {roll: "3d6*5"}
+  外貌: {roll: "3d6*5"}
+  意志: {roll: "3d6*5"}
+  体型: {roll: "2d6+6", multiplier: 5}
+  智力: {roll: "2d6+6", multiplier: 5}
+  教育: {roll: "2d6+6", multiplier: 5}
+  体力: {derived: "(@体型+@体质)/10"}
+  理智: {derived: "@意志"}
+
+sanity:
+  phobias: data/phobias.json
+  manias: data/mania.json
+
+check:
+  dice: 1d100

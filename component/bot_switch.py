@@ -58,7 +58,7 @@ def session_key(event) -> str:
 
 
 def _empty_state() -> dict:
-    return {"version": 1, "groups": {}}
+    return {"version": 1, "groups": {}, "global_enabled": True}
 
 
 def _read_state() -> dict:
@@ -69,7 +69,7 @@ def _read_state() -> dict:
 
     groups = raw.get("groups")
     if not isinstance(groups, dict):
-        return state
+        groups = {}
 
     for key, item in groups.items():
         if not isinstance(item, dict):
@@ -79,6 +79,8 @@ def _read_state() -> dict:
             "updated_at": item.get("updated_at"),
             "updated_by": item.get("updated_by"),
         }
+    # 骰主 .bot off all 写入的全局开关；旧数据没有这个字段时视为开启
+    state["global_enabled"] = bool(raw.get("global_enabled", True))
     return state
 
 
@@ -102,8 +104,31 @@ def get_state(key: str) -> dict:
         return dict(item)
 
 
+def is_globally_disabled() -> bool:
+    """骰主是否用 ``.bot off all`` 全局关闭了骰娘。"""
+    with _lock:
+        return not bool(_load().get("global_enabled", True))
+
+
+def set_global_enabled(enabled: bool, updated_by: Any = None) -> bool:
+    """写入全局开关（``.bot off all`` / ``.bot on all``），返回是否落盘成功。"""
+    global _cache
+    with _lock:
+        state = _load()
+        new_state = {
+            "version": 1,
+            "groups": {key: dict(value) for key, value in state["groups"].items()},
+            "global_enabled": bool(enabled),
+        }
+        ok = _write_state(new_state)
+        _cache = new_state
+        return ok
+
+
 def is_enabled(key: str) -> bool:
-    """该群/会话是否开启（键由 :func:`session_key` 生成）。"""
+    """该群/会话是否开启（键由 :func:`session_key` 生成）；全局关闭时一律视为关闭。"""
+    if is_globally_disabled():
+        return False
     return bool(get_state(key).get("enabled", True))
 
 
@@ -111,13 +136,18 @@ def set_enabled(key: str, enabled: bool, updated_by: Any = None) -> dict:
     """写入某个群/会话的开关并立即落盘，返回新的状态副本。"""
     global _cache
     with _lock:
-        groups = {k: dict(v) for k, v in _load()["groups"].items()}
+        current = _load()
+        groups = {k: dict(v) for k, v in current["groups"].items()}
         groups[key] = {
             "enabled": bool(enabled),
             "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "updated_by": str(updated_by) if updated_by else None,
         }
-        state = {"version": 1, "groups": groups}
+        state = {
+            "version": 1,
+            "groups": groups,
+            "global_enabled": bool(current.get("global_enabled", True)),
+        }
         # 落盘失败（只读目录等）时仍然更新内存状态，避免本次操作无效
         _write_state(state)
         _cache = state

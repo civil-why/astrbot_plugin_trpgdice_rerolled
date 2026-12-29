@@ -4,8 +4,10 @@ from .output import get_output, get_config
 
 try:  # 插件包内导入
     from ..core import storage
+    from ..core import systems
 except ImportError:  # 单测把插件目录当作顶层路径时
     from core import storage  # type: ignore
+    from core import systems  # type: ignore
 
 # 从配置获取COC规则配置，确保类型正确
 def _get_great_sf_rule_default() -> int:
@@ -45,14 +47,36 @@ def coc_rule_init():
     """兼容保留：建表由统一存储层（core.storage）负责，这里什么都不做。"""
     return None
 
-def great_success_range(skill_level:int, rule:int)->list:
+
+def active_system_name(group=None):
+    """本群当前游戏系统名（``.sys`` 切换）；读取失败返回 None，走硬编码回落。"""
+    try:
+        return systems.active_name(group)
+    except Exception:
+        return None
+
+
+def _template_range(skill_level, rule, kind, system=None):
+    """按系统模板求范围；模板缺失 / 写法非法 / 规则未定义时返回 None（回落硬编码）。"""
+    try:
+        return systems.range_for(system, rule, kind, skill_level)
+    except Exception:
+        return None
+
+
+def great_success_range(skill_level:int, rule:int, system=None)->list:
     '''
     Ask for range of great success in current rule.
     Args:
         skill_level(int): Skill level of ra check.
+        system(str): 游戏系统名（None 表示用默认系统模板，模板不可用时回落硬编码）。
     Returns:
         list: The range of great success (if first member is pos), or error info (if neg).
     '''
+
+    templated = _template_range(skill_level, rule, "great_success", system)
+    if templated is not None:
+        return templated
 
     def min(a:int, b:int)->int: return a if a < b else b
 
@@ -70,14 +94,19 @@ def great_success_range(skill_level:int, rule:int)->list:
 
     return res
 
-def great_failure_range(skill_level:int, rule:int)->list:
+def great_failure_range(skill_level:int, rule:int, system=None)->list:
     '''
     Ask for range of great failure in current rule.
     Args:
         skill_level(int): Skill level of ra check.
+        system(str): 游戏系统名（None 表示用默认系统模板，模板不可用时回落硬编码）。
     Returns:
         list: The range of great failure (if first member is pos), or error info (if neg).
     '''
+
+    templated = _template_range(skill_level, rule, "great_failure", system)
+    if templated is not None:
+        return templated
 
     res = []
 

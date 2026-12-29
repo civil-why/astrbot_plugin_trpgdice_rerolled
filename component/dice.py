@@ -4,7 +4,15 @@ import datetime
 import hashlib
 
 from .output import get_output, get_config
-from .rules import great_success_range, great_failure_range, get_great_sf_rule, set_great_sf_rule, GREAT_SF_RULE_DEFAULT, GREAT_SF_RULE_STR
+from .rules import (
+    active_system_name,
+    great_success_range,
+    great_failure_range,
+    get_great_sf_rule,
+    set_great_sf_rule,
+    GREAT_SF_RULE_DEFAULT,
+    GREAT_SF_RULE_STR,
+)
 
 try:  # 插件包内导入
     from ..engine import evaluator as engine_mod
@@ -332,12 +340,19 @@ def get_roll_result(roll_result: int, skill_value: int, group: str):
     except Exception:
         return get_output("coc_roll.results.error", error="Failed to fetch rule")
 
+    # 规则范围优先读本群当前系统模板（.sys），模板不可用时回落硬编码
+    system_name = active_system_name(group)
+
     validation_prefix = ""
-    if great_success_range(50, rule)[0] <= 0:
+    try:
+        invalid_rule = great_success_range(50, rule, system_name)[0] <= 0
+    except (IndexError, TypeError):
+        invalid_rule = True
+    if invalid_rule:
         set_great_sf_rule(GREAT_SF_RULE_DEFAULT, group)
         validation_prefix += get_output("coc_roll.results.reset", rule=GREAT_SF_RULE_STR[GREAT_SF_RULE_DEFAULT])
 
-    if roll_result in great_success_range(skill_value, rule):
+    if roll_result in great_success_range(skill_value, rule, system_name):
         return validation_prefix + get_output("coc_roll.results.great_success")
     elif roll_result <= skill_value / 5:
         return validation_prefix + get_output("coc_roll.results.extreme_success")
@@ -345,7 +360,7 @@ def get_roll_result(roll_result: int, skill_value: int, group: str):
         return validation_prefix + get_output("coc_roll.results.hard_success")
     elif roll_result <= skill_value:
         return validation_prefix + get_output("coc_roll.results.success")
-    elif roll_result in great_failure_range(skill_value, rule):
+    elif roll_result in great_failure_range(skill_value, rule, system_name):
         return validation_prefix + get_output("coc_roll.results.great_failure")
     else:
         return validation_prefix + get_output("coc_roll.results.failure")

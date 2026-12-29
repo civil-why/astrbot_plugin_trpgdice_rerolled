@@ -6,6 +6,9 @@ from .coc_handler import CoCMixin
 from .initiative_handler import InitiativeMixin
 from .log_handler import LogMixin
 from .llm_handler import LLMToolsMixin
+from .system_handler import SystemMixin
+from .deck_handler import DeckMixin
+from .permission_handler import PermissionMixin
 from .router import RouterMixin
 
 
